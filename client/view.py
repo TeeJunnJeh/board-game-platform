@@ -2,26 +2,68 @@
 
 界面由几个组件组成。先由导演者决定要哪些组件、按什么顺序，再由建造者把组件逐个建出来，
 最后得到的屏幕对象可以反复绘制（建造者模式）。组件只从只读视图里取数据，不修改棋局。
+容器也是组件，可以装别的组件，绘制时和普通组件一样调用 render（合成模式），
+棋盘和右边的信息栏就是靠一个左右并排的容器摆在一起的。
 """
 
+import itertools
+import re
+import unicodedata
 from abc import ABC, abstractmethod
 
 from gameplatform.coords import LETTERS
 from gameplatform.stone import BLACK, WHITE
 
-WIDTH = 60
+WIDTH = 60          # 标题和分隔线的宽度
+SIDE_WIDTH = 32     # 棋盘右边信息栏的宽度，19 路棋盘占 45 列，加上间隔和信息栏正好 80 列
+LINE_WIDTH = 78     # 消息超过这个宽度就折行，80 列的窗口也不会被自动断开
+GAP = "   "
 USAGE = {
-    "start": "start 游戏 [大小] [计分]   开始新游戏，如 start go 19、start 五子棋 15",
-    "load": "load 文件名                读取存档，覆盖当前局面",
-    "move": "D4 或 move D4              在指定位置落子",
-    "pass": "pass                       虚着，这一手不落子",
-    "undo": "undo                       悔棋一步",
-    "resign": "resign                     投子认负",
-    "restart": "restart                    按当前设置重新开始",
-    "save": "save 文件名                把当前局面保存到文件",
+    "start": ("start 游戏 [大小]", "新开一局"),
+    "load": ("load 文件名", "读取存档"),
+    "move": ("D4 或 move D4", "落子"),
+    "pass": ("pass", "虚着"),
+    "undo": ("undo", "悔棋一步"),
+    "resign": ("resign", "投子认负"),
+    "restart": ("restart", "重新开始"),
+    "save": ("save 文件名", "保存局面"),
+    "hint": ("hint", "隐藏提示"),
+    "help": ("help", "全部指令"),
+    "quit": ("quit", "退出平台"),
 }
-ALWAYS = ("hint                       隐藏提示（再输入一次重新显示）",
-          "help                       查看全部指令      quit  退出")
+ALWAYS = ("hint", "help", "quit")       # 任何时候都能用的指令
+SYNTAX_WIDTH = 19
+
+
+def display_width(text):
+    """控制台里汉字和全角符号占两列"""
+    return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)
+
+
+def pad(text, width):
+    return text + " " * (width - display_width(text))
+
+
+def usage_line(name):
+    syntax, meaning = USAGE[name]
+    return pad(syntax, SYNTAX_WIDTH) + meaning
+
+
+def wrap(text, width):
+    """按显示宽度折行，尽量在逗号、句号后面断开"""
+    lines, line = [], ""
+    for piece in re.findall(r"[^，。]+[，。]?|[，。]", text):
+        if line and display_width(line + piece) > width:
+            lines.append(line)
+            line = ""
+        for ch in piece:
+            if display_width(line + ch) > width:      # 一句本身就比一行长，只好从中间断开
+                lines.append(line)
+                line = ""
+            line += ch
+    if line:
+        lines.append(line)
+    return lines
 
 
 class Component(ABC):
@@ -30,15 +72,41 @@ class Component(ABC):
         """返回要显示的若干行文字"""
 
 
+class Column(Component):
+    """容器，把装进来的组件从上到下排列"""
+
+    def __init__(self):
+        self.children = []
+
+    def add(self, component):
+        self.children.append(component)
+
+    def render(self):
+        lines = []
+        for child in self.children:
+            lines.extend(child.render())
+        return lines
+
+
+class SideBySide(Component):
+    """容器，左右两个组件并排，右边从左边最宽的一行之后开始"""
+
+    def __init__(self, left, right):
+        self.left = left
+        self.right = right
+
+    def render(self):
+        left, right = self.left.render(), self.right.render()
+        width = max(map(display_width, left), default=0)
+        return [(pad(a, width) + GAP + b).rstrip() for a, b in itertools.zip_longest(left, right, fillvalue="")]
+
+
 class TitleBar(Component):
     def render(self):
         return [" 棋类对战平台 ".center(WIDTH - 8, "=")]
 
 
 class WelcomePanel(Component):
-    def __init__(self, view):
-        self._view = view
-
     def render(self):
         return ["还没有开始对局。可以下五子棋（gomoku）或围棋（go），",
                 "棋盘大小 8 到 19，例如输入 start go 9 开始一局 9 路围棋。"]
@@ -51,6 +119,7 @@ class BoardPanel(Component):
     def render(self):
         view = self._view
         size = view.size
+        last = view.last_point          # 最后一手用括号标出来，大棋盘上也能马上找到
         letters = "    " + " ".join(LETTERS[:size])
         lines = [letters]
         for row in range(size):
@@ -58,10 +127,25 @@ class BoardPanel(Component):
             for col in range(size):
                 stone = view.stone_at(row, col)
                 cells.append(stone.symbol if stone else ".")
+            marked = last.col if last is not None and last.row == row else None
             number = size - row
-            lines.append("{:>3} {}  {}".format(number, " ".join(cells), number))
+            lines.append("{:>3}{} {}".format(number, self._join(cells, marked), number))
         lines.append(letters)
         return lines
+
+    @staticmethod
+    def _join(cells, marked):
+        """每格前面放一个空格，marked 那一格两边的空格换成括号"""
+        text = ""
+        for col, cell in enumerate(cells):
+            if col == marked:
+                text += "("
+            elif marked is not None and col == marked + 1:
+                text += ")"
+            else:
+                text += " "
+            text += cell
+        return text + (")" if marked == len(cells) - 1 else " ")
 
 
 class StatusPanel(Component):
@@ -70,23 +154,22 @@ class StatusPanel(Component):
 
     def render(self):
         v = self._view
-        head = "{} {} 路{}   {}   第 {} 手".format(
-            v.title, v.size, "（{}）".format(v.rule_name) if v.rule_name else "", v.state_name, v.move_count)
+        lines = ["{} {} 路{}".format(v.title, v.size, "  " + v.rule_name if v.rule_name else ""),
+                 "{}  共 {} 手".format(v.state_name, v.move_count)]
         if not v.over:
-            head += "   轮到 {}({})".format(v.current.name, v.current.symbol)
-        lines = [head, "{}用 {}，{}用 {}".format(BLACK.name, BLACK.symbol, WHITE.name, WHITE.symbol)]
-        extra = []
+            lines.append("轮到 {}({})".format(v.current.name, v.current.symbol))
+        lines.append("{} {}  {} {}".format(BLACK.name, BLACK.symbol, WHITE.name, WHITE.symbol))
         if v.last_move:
-            extra.append("上一手 {}".format(v.last_move))
+            lines.append("上一手 {}".format(v.last_move))
         if v.captures is not None:
-            extra.append("提子 黑方 {} 白方 {}".format(v.captures[BLACK], v.captures[WHITE]))
-            extra.append("连续虚着 {}".format(v.passes))
-        if extra:
-            lines.append("   ".join(extra))
-        lines.append("悔棋剩余 黑方 {} 次 白方 {} 次（每局 {} 次）".format(
-            v.undo_left(BLACK), v.undo_left(WHITE), v.undo_limit))
+            lines.append("提子 {} {}  {} {}".format(BLACK.name, v.captures[BLACK], WHITE.name, v.captures[WHITE]))
+            lines.append("连续虚着 {}".format(v.passes))
         if v.over:
-            lines.append("结果 {}".format(v.result))
+            first, *rest = wrap(v.result, SIDE_WIDTH - 5)
+            lines.append("结果 " + first)
+            lines += ["     " + text for text in rest]
+        else:
+            lines.append("可悔棋 {} {} 次  {} {} 次".format(BLACK.name, v.undo_left(BLACK), WHITE.name, v.undo_left(WHITE)))
         return lines
 
 
@@ -96,7 +179,12 @@ class MessagePanel(Component):
 
     def render(self):
         mark = "[出错] " if self._client.last_failed else "> "
-        return ["-" * WIDTH, mark + self._client.message]
+        indent = " " * display_width(mark)
+        lines = ["-" * WIDTH]
+        for text in self._client.message.split("\n"):
+            lines += [indent + part for part in wrap(text, LINE_WIDTH - len(indent)) or [""]]
+        lines[1] = mark + lines[1][len(indent):]
+        return lines
 
 
 class HintPanel(Component):
@@ -104,31 +192,21 @@ class HintPanel(Component):
         self._view = view
 
     def render(self):
-        lines = ["-" * WIDTH, "现在可以用的指令（{}）".format(self._view.state_name)]
-        lines += ["  " + USAGE[name] for name in self._view.commands]
-        lines += ["  " + text for text in ALWAYS]
+        lines = ["", "现在可以用的指令（{}）".format(self._view.state_name)]
+        lines += ["  " + usage_line(name) for name in self._view.commands + ALWAYS]
         return lines
 
 
 class HintReminder(Component):
     def render(self):
-        return ["（操作提示已隐藏，输入 hint 重新显示）"]
+        return ["", "提示已隐藏，输入 hint 重新显示"]
 
 
-class Screen:
-    """建造的产品，一组按顺序排好的组件"""
+class Screen(Column):
+    """建造的产品，最外层的容器"""
 
-    def __init__(self):
-        self.components = []
-
-    def add(self, component):
-        self.components.append(component)
-
-    def render(self):
-        lines = []
-        for component in self.components:
-            lines.extend(component.render())
-        return "\n".join(lines)
+    def text(self):
+        return "\n".join(self.render())
 
 
 class ScreenBuilder(ABC):
@@ -150,56 +228,63 @@ class ScreenBuilder(ABC):
     def build_status(self): ...
 
     @abstractmethod
-    def build_message(self): ...
-
-    @abstractmethod
     def build_hints(self): ...
 
     @abstractmethod
     def build_hint_reminder(self): ...
 
     @abstractmethod
+    def build_message(self): ...
+
+    @abstractmethod
     def result(self): ...
 
 
 class ConsoleScreenBuilder(ScreenBuilder):
-    """建造控制台用的文字组件。以后做图形界面时，另写一个建造者建图形组件，导演者不用改"""
+    """建造控制台用的文字组件，并决定组件摆在哪里。
+    有棋盘时，状态和提示放进棋盘右边的信息栏，消息占整行放在最下面。
+    以后做图形界面时，另写一个建造者建图形组件，导演者不用改"""
 
     def __init__(self, view, client):
         self._view = view
         self._client = client
-        self._screen = Screen()
+        self.reset()
 
     def reset(self):
         self._screen = Screen()
+        self._side = None
 
     def build_title(self):
         self._screen.add(TitleBar())
 
     def build_welcome(self):
-        self._screen.add(WelcomePanel(self._view))
+        self._screen.add(WelcomePanel())
 
     def build_board(self):
-        self._screen.add(BoardPanel(self._view))
+        self._side = Column()
+        self._screen.add(SideBySide(BoardPanel(self._view), self._side))
 
     def build_status(self):
-        self._screen.add(StatusPanel(self._view))
+        self._place(StatusPanel(self._view))
+
+    def build_hints(self):
+        self._place(HintPanel(self._view))
+
+    def build_hint_reminder(self):
+        self._place(HintReminder())
 
     def build_message(self):
         self._screen.add(MessagePanel(self._client))
 
-    def build_hints(self):
-        self._screen.add(HintPanel(self._view))
-
-    def build_hint_reminder(self):
-        self._screen.add(HintReminder())
+    def _place(self, component):
+        (self._screen if self._side is None else self._side).add(component)
 
     def result(self):
         return self._screen
 
 
 class ScreenDirector:
-    """导演者，决定界面由哪些组件组成、先后顺序如何，不关心组件具体怎么画"""
+    """导演者，决定界面由哪些组件组成、先后顺序如何，不关心组件具体怎么画、摆在哪里"""
 
     def construct(self, builder, started, show_hints):
         builder.reset()
@@ -209,9 +294,9 @@ class ScreenDirector:
             builder.build_status()
         else:
             builder.build_welcome()
-        builder.build_message()
         if show_hints:
             builder.build_hints()
         else:
             builder.build_hint_reminder()
+        builder.build_message()         # 消息放在最后，紧挨着输入指令的地方
         return builder.result()

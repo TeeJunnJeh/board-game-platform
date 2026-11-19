@@ -6,7 +6,7 @@ from gameplatform.errors import GameError
 from gameplatform.platform import GamePlatform
 
 from .commands import COMMAND_NAMES, CommandParser, InputError
-from .view import ALWAYS, USAGE, ConsoleScreenBuilder, ScreenDirector
+from .view import ConsoleScreenBuilder, ScreenDirector, pad, usage_line
 
 PROMPT = "请输入指令> "
 
@@ -58,7 +58,7 @@ class ConsoleClient:
         if layout != self._layout:
             self._screen = self._director.construct(self._builder, *layout)
             self._layout = layout
-        return self._screen.render()
+        return self._screen.text()
 
     def _do_start(self, kind, size, rule):
         options = {"scoring": rule} if rule else {}
@@ -93,13 +93,14 @@ class ConsoleClient:
         return "已显示操作提示" if self.show_hints else "已隐藏操作提示，输入 hint 可以重新显示"
 
     def _do_help(self):
-        lines = ["全部指令，括号里是可以代替的中文写法"]
+        lines = ["全部指令，最后一列是其他写法"]
         for name, aliases in COMMAND_NAMES.items():
-            usage = USAGE.get(name)
-            if usage:
-                lines.append("  {}（{}）".format(usage, "、".join(a for a in aliases if a != name)))
-        lines += ["  " + text for text in ALWAYS]
-        lines.append("坐标写成列字母加行号，列字母跳过 I，最下面一行是 1，例如 D4")
+            lines.append("  " + pad(usage_line(name), 31) + "、".join(a for a in aliases if a != name))
+        lines += ["例如 start go 19、start 五子棋 15、start 围棋 9*9 数目",
+                  "围棋最后可以加 area（数子法，默认）或 territory（数目法）",
+                  "不写大小时五子棋 15 路、围棋 19 路",
+                  "坐标写成列字母加行号，列字母跳过 I，最下面一行是 1，例如 D4",
+                  "每方每局可以悔棋 {} 次，棋局结束后不能悔棋".format(self.platform.view.undo_limit)]
         return "\n".join(lines)
 
     def _do_quit(self):

@@ -227,6 +227,12 @@ class GameView:
             return "{} {}".format(move.stone.name, coords.label(move.point, self.size))
         return "{} {}".format(move.stone.name, "虚着" if move.kind == PASS else "认输")
 
+    @property
+    def last_point(self):
+        """最后一手落子的位置。最后一手是虚着、认输，或者还没有下棋时返回 None"""
+        memento = self._platform.history.last()
+        return None if memento is None else memento.move.point
+
     def undo_left(self, stone):
         return self._platform.history.undo_left(stone)
 

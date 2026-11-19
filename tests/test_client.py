@@ -5,6 +5,7 @@ import unittest
 
 from client.commands import Command, CommandParser, InputError
 from client.console import ConsoleClient
+from client.view import SIDE_WIDTH, StatusPanel, display_width, wrap
 from gameplatform.stone import BLACK
 
 
@@ -63,6 +64,19 @@ class ParserTest(unittest.TestCase):
                     self.parser.parse(line)
 
 
+class WrapTest(unittest.TestCase):
+    def test_breaks_after_punctuation_and_keeps_every_character(self):
+        text = "双方连续虚着，白方获胜。数子法计分，黑方 1，白方 8.5（含贴目 7.5），白方胜 7.5"
+        lines = wrap(text, 29)
+        self.assertEqual("".join(lines), text)
+        self.assertTrue(all(display_width(line) <= 29 for line in lines))
+        self.assertTrue(lines[0].endswith("。"))
+
+    def test_long_piece_is_cut(self):
+        lines = wrap("一" * 40, 10)
+        self.assertEqual(lines, ["一" * 5] * 8)
+
+
 class ClientTest(unittest.TestCase):
     def setUp(self):
         self.client = ConsoleClient(read=None, write=None)
@@ -80,10 +94,51 @@ class ClientTest(unittest.TestCase):
     def test_screen_shows_board_and_status(self):
         self.run_lines("start gomoku 9", "E5")
         text = self.client.screen_text()
-        self.assertIn("  5 . . . . X . . . .  5", text)
+        self.assertIn("  5 . . . .(X). . . .  5", text)
         self.assertIn("五子棋 9 路", text)
         self.assertIn("上一手 黑方 E5", text)
         self.assertIn("现在可以用的指令（对局中）", text)
+
+    def board_row(self, number):
+        """取出棋盘的一行，去掉右边信息栏的内容"""
+        size = self.client.platform.view.size
+        for line in self.client.screen_text().split("\n"):
+            if line.startswith("{:>3}".format(number)):
+                return line[:3 + 2 * size + 2 + len(str(number))]     # 行号、每格两列、末尾空格和行号
+
+    def test_last_move_is_marked(self):
+        self.run_lines("start go 9", "E5", "D5")
+        self.assertEqual(self.board_row(5), "  5 . . .(O)X . . . .  5")
+        self.run_lines("pass")                          # 虚着没有位置，不标
+        self.assertEqual(self.board_row(5), "  5 . . . O X . . . .  5")
+        self.run_lines("undo")                          # 撤回后标记回到上一手
+        self.assertEqual(self.board_row(5), "  5 . . .(O)X . . . .  5")
+        self.run_lines("A1")
+        self.assertEqual(self.board_row(1), "  1(X). . . . . . . .  1")
+        self.run_lines("J1")
+        self.assertEqual(self.board_row(1), "  1 X . . . . . . .(O) 1")
+
+    def test_19_board_fits_a_default_console(self):
+        # Windows 终端默认 120 列 30 行，这里按更严的 80 列算
+        for lines in (["start go 19"], ["start go 19", "hint"], ["start go 19 territory", "pass", "pass"],
+                      ["start gomoku 19"], ["load 不存在.sav"]):
+            with self.subTest(lines=lines):
+                self.client = ConsoleClient(read=None, write=None)
+                self.run_lines(*lines)
+                screen = self.client.screen_text().split("\n")
+                self.assertLessEqual(len(screen) + 1, 30)      # 再加一行输入
+                self.assertLessEqual(max(map(display_width, screen)), 80)
+
+    def test_long_result_is_wrapped_in_the_side_panel(self):
+        self.run_lines("start go 9", "E5", "pass", "pass")
+        view = self.client.platform.view
+        lines = StatusPanel(view).render()
+        start = next(i for i, line in enumerate(lines) if line.startswith("结果 "))
+        shown = [lines[start][len("结果 "):]] + [line.lstrip() for line in lines[start + 1:]]
+        self.assertGreater(len(shown), 1)
+        self.assertEqual("".join(shown), view.result)
+        self.assertTrue(all(display_width(line) <= SIDE_WIDTH for line in lines))
+        self.assertIn("结果 双方连续虚着", self.client.screen_text())
 
     def test_hints_can_be_hidden_and_shown(self):
         self.run_lines("start gomoku 9", "hint")
