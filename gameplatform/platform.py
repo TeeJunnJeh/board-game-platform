@@ -1,5 +1,7 @@
 """平台后端的外观。"""
 
+import os
+
 from . import coords
 from .errors import GameError, SettingError, StorageError
 from .games.factory import GameFactory
@@ -113,8 +115,9 @@ class GamePlatform:
         return "撤回{}{}，{}本局还可以悔棋 {} 次".format(mover.name, what, mover.name, self.history.undo_left(mover))
 
     def _save(self, path):
-        self._storage.save(path, self.game, self.history)
-        return "已把当前局面保存到 {}".format(path)
+        replaced = self._storage.save(path, self.game, self.history)
+        # 写出完整路径，用户才知道文件存到了哪里
+        return "已把当前局面保存到 {}{}".format(os.path.abspath(path), "，覆盖了原来的存档" if replaced else "")
 
     def _load(self, path):
         saved = self._storage.read(path)

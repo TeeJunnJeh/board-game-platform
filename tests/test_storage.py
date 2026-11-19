@@ -102,6 +102,51 @@ class StorageTest(unittest.TestCase):
             p.save(os.path.join(self.folder, "没有这个文件夹", "a.sav"))
         self.assertIn("文件夹不存在", str(ctx.exception))
 
+    def test_save_will_not_overwrite_other_files(self):
+        p = self.go_game()
+        other = os.path.join(self.folder, "main.py")
+        for content in (b"print('hello')\n", b'{"format": "something else"}', b"\xff\xfe\x00binary"):
+            with self.subTest(content=content):
+                with open(other, "wb") as f:
+                    f.write(content)
+                with self.assertRaises(StorageError) as ctx:
+                    p.save(other)
+                self.assertIn("不是本平台的存档", str(ctx.exception))
+                with open(other, "rb") as f:
+                    self.assertEqual(f.read(), content)
+        self.assertEqual(sorted(os.listdir(self.folder)), ["main.py"])
+
+    def test_overwriting_an_old_save_is_reported(self):
+        p = self.go_game()
+        first = p.save(self.path)
+        self.assertIn(os.path.abspath(self.path), first)
+        self.assertNotIn("覆盖", first)
+        place(p, "A1")
+        self.assertIn("覆盖了原来的存档", p.save(self.path))
+        self.assertEqual(os.listdir(self.folder), ["game.sav"])     # 没有留下临时文件
+        q = GamePlatform()
+        q.load(self.path)
+        self.assertEqual(snapshot(q), snapshot(p))
+
+    def test_folder_is_not_a_save(self):
+        p = self.go_game()
+        for action in (p.save, p.load):
+            with self.subTest(action=action.__name__):
+                with self.assertRaises(StorageError) as ctx:
+                    action(self.folder)
+                self.assertIn("这是一个文件夹", str(ctx.exception))
+        self.assertEqual(os.listdir(self.folder), [])
+
+    @unittest.skipUnless(os.name == "nt", "只有 Windows 不允许文件名里有 < 和 ?")
+    def test_bad_file_name_gets_a_chinese_reason(self):
+        p = self.go_game()
+        for name in ("a<b.sav", "what?.sav"):
+            with self.subTest(name=name):
+                with self.assertRaises(StorageError) as ctx:
+                    p.save(os.path.join(self.folder, name))
+                self.assertIn("不允许的字符", str(ctx.exception))
+        self.assertEqual(os.listdir(self.folder), [])
+
     def test_bad_files_leave_the_current_game_alone(self):
         good = {"format": "board-game-platform", "version": 1, "game": "gomoku", "size": 9,
                 "options": {}, "moves": [["B", "E5"], ["W", "E6"]], "undo_used": {"B": 0, "W": 0}}
