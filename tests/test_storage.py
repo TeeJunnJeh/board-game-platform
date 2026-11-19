@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from gameplatform import coords
-from gameplatform.errors import CommandNotAllowedError, StorageError
+from gameplatform.errors import CommandNotAllowedError, IllegalMoveError, StorageError
 from gameplatform.platform import GamePlatform
 from gameplatform.stone import BLACK, WHITE
 
@@ -68,7 +68,7 @@ class StorageTest(unittest.TestCase):
         q = GamePlatform()
         q.load(self.path)
         self.assertEqual(q.game.ko_point, p.game.ko_point)
-        with self.assertRaises(Exception) as ctx:
+        with self.assertRaises(IllegalMoveError) as ctx:
             place(q, "D5")                          # 读档后白方仍然不能马上提回
         self.assertIn("打劫", str(ctx.exception))
 

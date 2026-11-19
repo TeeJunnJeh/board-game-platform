@@ -226,3 +226,7 @@ class GameView:
 
     def undo_left(self, stone):
         return self._platform.history.undo_left(stone)
+
+    @property
+    def undo_limit(self):
+        return self._platform.history.undo_limit
