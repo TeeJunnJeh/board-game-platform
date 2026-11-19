@@ -1,0 +1,228 @@
+"""平台后端的外观。"""
+
+from . import coords
+from .errors import GameError, SettingError, StorageError
+from .games.factory import GameFactory
+from .history import DEFAULT_UNDO_LIMIT, MoveHistory
+from .record import PASS
+from .states import IdleState, OverState, PlayingState
+from .stone import BLACK, WHITE, Stone
+from .storage import GameStorage
+
+
+class GamePlatform:
+    """客户端只和这个类打交道，不直接接触棋盘、规则、对局记录和存档。
+    每个操作先交给当前阶段的状态对象，由它决定能不能做；能做的再回到这里执行。
+    成功时返回一句给用户看的反馈，失败时抛出 GameError，消息同样可以直接显示"""
+
+    def __init__(self, factory=None, storage=None, undo_limit=DEFAULT_UNDO_LIMIT):
+        self._factory = factory or GameFactory.standard()
+        self._storage = storage or GameStorage()
+        self._undo_limit = undo_limit
+        self.game = None
+        self.history = MoveHistory(undo_limit)
+        # 三个状态对象各建一次，切换阶段时只换引用
+        self._idle, self._playing, self._over = IdleState(), PlayingState(), OverState()
+        self._state = self._idle
+        self.view = GameView(self)
+
+    def start(self, kind, size, **options):
+        return self._state.start(self, kind, size, options)
+
+    def restart(self):
+        return self._state.restart(self)
+
+    def place(self, row, col):
+        return self._state.place(self, row, col)
+
+    def pass_turn(self):
+        return self._state.pass_turn(self)
+
+    def undo(self):
+        return self._state.undo(self)
+
+    def resign(self):
+        return self._state.resign(self)
+
+    def save(self, path):
+        return self._state.save(self, path)
+
+    def load(self, path):
+        return self._state.load(self, path)
+
+    def kinds(self):
+        return self._factory.kinds()
+
+    @property
+    def state_name(self):
+        return self._state.name
+
+    def commands(self):
+        names = self._state.commands
+        if self.game is not None and not self.game.can_pass:
+            names = tuple(n for n in names if n != "pass")
+        return names
+
+    # 以下由状态对象调用，调用时已经确认当前阶段允许这样做
+
+    def _start_game(self, kind, size, options):
+        game = self._factory.create(kind, size, **options)     # 设置不对会在这里出错，原来的棋局不受影响
+        self.game = game
+        self.history.clear()
+        self._state = self._playing
+        return "开始{}，{} 路棋盘{}，黑方先走".format(game.title, game.size, self._rule_text(game))
+
+    def _restart_game(self):
+        self.game.reset()
+        self.history.clear()
+        self._state = self._playing
+        return "重新开始{}，{} 路棋盘{}，黑方先走".format(self.game.title, self.game.size, self._rule_text(self.game))
+
+    def _place(self, row, col):
+        game = self.game
+        point = game.board.point(row, col)
+        mover = game.current
+        memento = game.play(point)
+        self.history.push(memento)
+        text = "{}落子 {}".format(mover.name, game.label(point))
+        if memento.captured:
+            text += "，提掉{} {} 子".format(mover.opponent.name, len(memento.captured))
+        return self._after_move(text)
+
+    def _pass(self):
+        mover = self.game.current
+        self.history.push(self.game.pass_turn())
+        return self._after_move("{}虚着".format(mover.name))
+
+    def _resign(self):
+        self.history.push(self.game.resign())
+        self._state = self._over
+        return "棋局结束，{}".format(self.game.result)
+
+    def _after_move(self, text):
+        if self.game.over:
+            self._state = self._over
+            return "{}。棋局结束，{}".format(text, self.game.result)
+        return "{}，轮到{}".format(text, self.game.current.name)
+
+    def _undo(self):
+        memento = self.history.take_for_undo()
+        self.game.restore(memento)
+        mover = memento.move.stone
+        what = "虚着" if memento.move.kind == PASS else "落在 {} 的子".format(self.game.label(memento.move.point))
+        return "撤回{}{}，{}本局还可以悔棋 {} 次".format(mover.name, what, mover.name, self.history.undo_left(mover))
+
+    def _save(self, path):
+        self._storage.save(path, self.game, self.history)
+        return "已把当前局面保存到 {}".format(path)
+
+    def _load(self, path):
+        saved = self._storage.read(path)
+        try:
+            game = self._factory.create(saved.key, saved.size, **saved.options)
+        except SettingError as e:
+            raise StorageError("存档里的开局设置不合法（{}）".format(e))
+        history = MoveHistory(self._undo_limit)
+        for number, (code, text) in enumerate(saved.moves, 1):
+            history.push(self._replay(game, number, Stone.from_code(code), text))
+        for stone in (BLACK, WHITE):
+            history.restore_undo_used(stone, saved.undo_used.get(stone.code, 0))
+        # 全部检查通过才替换，读档失败时原来的棋局不受影响
+        self.game, self.history = game, history
+        self._state = self._over if game.over else self._playing
+        status = "已经结束，{}".format(game.result) if game.over else "轮到{}".format(game.current.name)
+        return "已读取 {}，{} {} 路，共 {} 手，{}".format(path, game.title, game.size, game.move_count, status)
+
+    @staticmethod
+    def _replay(game, number, stone, text):
+        try:
+            if game.over:
+                raise StorageError("棋局在这一步之前已经结束")
+            if stone is not game.current:
+                raise StorageError("这一步应该由{}走".format(game.current.name))
+            if text == "pass":
+                return game.pass_turn()
+            if text == "resign":
+                return game.resign()
+            return game.play(game.board.point(*coords.parse(text, game.size)))
+        except GameError as e:
+            raise StorageError("存档第 {} 步 {} 不合法（{}）".format(number, text, e))
+
+    @staticmethod
+    def _rule_text(game):
+        options = game.options()
+        return "，{}".format(game.scoring.name) if "scoring" in options else ""
+
+
+class GameView:
+    """给客户端看的只读视图。不复制棋盘，每次都直接读平台当前的棋局"""
+
+    def __init__(self, platform):
+        self._platform = platform
+
+    @property
+    def started(self):
+        return self._platform.game is not None
+
+    @property
+    def state_name(self):
+        return self._platform.state_name
+
+    @property
+    def commands(self):
+        return self._platform.commands()
+
+    @property
+    def title(self):
+        return self._platform.game.title
+
+    @property
+    def size(self):
+        return self._platform.game.size
+
+    @property
+    def rule_name(self):
+        game = self._platform.game
+        return game.scoring.name if hasattr(game, "scoring") else ""
+
+    def stone_at(self, row, col):
+        board = self._platform.game.board
+        return board.get(board.point(row, col))
+
+    @property
+    def current(self):
+        return self._platform.game.current
+
+    @property
+    def move_count(self):
+        return self._platform.game.move_count
+
+    @property
+    def captures(self):
+        return getattr(self._platform.game, "captures", None)
+
+    @property
+    def passes(self):
+        return getattr(self._platform.game, "passes", None)
+
+    @property
+    def over(self):
+        return self._platform.game.over
+
+    @property
+    def result(self):
+        return self._platform.game.result
+
+    @property
+    def last_move(self):
+        """最后一手的文字说明，没有就返回空字符串"""
+        memento = self._platform.history.last()
+        if memento is None:
+            return ""
+        move = memento.move
+        if move.point is not None:
+            return "{} {}".format(move.stone.name, coords.label(move.point, self.size))
+        return "{} {}".format(move.stone.name, "虚着" if move.kind == PASS else "认输")
+
+    def undo_left(self, stone):
+        return self._platform.history.undo_left(stone)
