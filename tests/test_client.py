@@ -27,6 +27,27 @@ class ParserTest(unittest.TestCase):
     def test_file_names_may_have_spaces(self):
         self.assertEqual(self.parser.parse("save my game.sav"), Command("save", ("my game.sav",)))
 
+    def test_full_width_input_and_tabs(self):
+        self.assertEqual(self.parser.parse("开始　围棋　９"), Command("start", ("go", 9, None)))
+        self.assertEqual(self.parser.parse("ｄ４"), Command("move", ("d4",)))
+        self.assertEqual(self.parser.parse("ｍｏｖｅ　Ｑ１６"), Command("move", ("Q16",)))
+        self.assertEqual(self.parser.parse("start\tgo\t9"), Command("start", ("go", 9, None)))
+        self.assertEqual(self.parser.parse("提示　ｏｆｆ"), Command("hint", (False,)))
+
+    def test_board_size_forms(self):
+        for text in ("9", "9路", "9 路", "9*9", "9x9", "9X9", "9×9", "９＊９"):
+            with self.subTest(text=text):
+                self.assertEqual(self.parser.parse("start go " + text), Command("start", ("go", 9, None)))
+        self.assertEqual(self.parser.parse("开始 围棋 13路 数目"), Command("start", ("go", 13, "territory")))
+        # 写法对、范围不对的，交给后端判断
+        self.assertEqual(self.parser.parse("start go 25*25"), Command("start", ("go", 25, None)))
+
+    def test_file_names_keep_their_own_characters(self):
+        self.assertEqual(self.parser.parse('save "my game.sav"'), Command("save", ("my game.sav",)))
+        self.assertEqual(self.parser.parse("load 'a.sav'"), Command("load", ("a.sav",)))
+        self.assertEqual(self.parser.parse("保存　存档１.sav"), Command("save", ("存档１.sav",)))
+        self.assertEqual(self.parser.parse("save it's.sav"), Command("save", ("it's.sav",)))
+
     def test_hint_switch(self):
         self.assertEqual(self.parser.parse("hint"), Command("hint", (None,)))
         self.assertEqual(self.parser.parse("hint off"), Command("hint", (False,)))
@@ -35,7 +56,8 @@ class ParserTest(unittest.TestCase):
     def test_bad_input(self):
         for line in ["", "   ", "hello", "start", "start chess 9", "start go nine", "start gomoku 15 area",
                      "start go 9 random", "start go 9 area extra", "undo now", "move", "move D4 E5",
-                     "save", "hint maybe", "ZZ999"]:
+                     "save", "hint maybe", "ZZ999", "start go 9*13", "start go 9*", "start go x9",
+                     "save \"\"", "D4 E5"]:
             with self.subTest(line=line):
                 with self.assertRaises(InputError):
                     self.parser.parse(line)

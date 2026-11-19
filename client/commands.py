@@ -1,6 +1,7 @@
 """把用户输入的一行文字解析成指令。这里只检查写法，规则上能不能做由平台后端判断。"""
 
 import re
+import unicodedata
 from dataclasses import dataclass
 
 
@@ -32,10 +33,24 @@ RULE_NAMES = {"area": ("area", "数子", "数子法"), "territory": ("territory"
 DEFAULT_SIZE = {"gomoku": 15, "go": 19}
 ON_WORDS, OFF_WORDS = ("on", "show", "显示"), ("off", "hide", "隐藏")
 COORD = re.compile(r"[A-Za-z]\d{1,2}")
+SIZE = re.compile(r"(\d+)(?:路|[x*×](\d+))?", re.IGNORECASE)     # 9、9路、9x9、9*9 都可以
+PATH_COMMANDS = ("save", "load")
 
 
 def _lookup(table):
     return {alias.lower(): key for key, aliases in table.items() for alias in aliases}
+
+
+def _half_width(text):
+    """中文输入法打出的全角字母、数字、空格换成半角，汉字不受影响"""
+    return unicodedata.normalize("NFKC", text)
+
+
+def _unquote(text):
+    # 把文件拖进控制台时路径两边会带引号
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        return text[1:-1].strip()
+    return text
 
 
 class CommandParser:
@@ -45,16 +60,20 @@ class CommandParser:
         self._rules = _lookup(RULE_NAMES)
 
     def parse(self, line):
-        text = line.strip()
-        if not text:
+        words = line.split(None, 1)         # 空格、Tab、全角空格都算分隔
+        if not words:
             raise InputError("没有输入指令，输入 help 可以查看全部指令")
-        head, _, rest = text.partition(" ")
+        head = _half_width(words[0])
+        rest = words[1].strip() if len(words) > 1 else ""
         name = self._commands.get(head.lower())
         if name is None:
-            if COORD.fullmatch(text):
-                return Command("move", (text,))     # 直接输入坐标也算落子
-            raise InputError("无法识别的指令 {}，输入 help 可以查看全部指令".format(head))
-        return getattr(self, "_parse_" + name, self._no_args)(name, rest.strip())
+            if COORD.fullmatch(head) and not rest:
+                return Command("move", (head,))     # 直接输入坐标也算落子
+            raise InputError("无法识别的指令 {}，输入 help 可以查看全部指令".format(words[0]))
+        # 文件名照原样保留，里面的全角字符可能就是文件名的一部分
+        if name not in PATH_COMMANDS:
+            rest = _half_width(rest)
+        return getattr(self, "_parse_" + name, self._no_args)(name, rest)
 
     def _no_args(self, name, rest):
         if rest:
@@ -62,7 +81,7 @@ class CommandParser:
         return Command(name)
 
     def _parse_start(self, name, rest):
-        words = rest.split()
+        words = [w for w in rest.split() if w != "路"]       # 写成 9 路也可以
         if not words:
             raise InputError("请写上游戏类型，比如 start gomoku 15 或 start 围棋 19")
         kind = self._games.get(words[0].lower())
@@ -70,9 +89,7 @@ class CommandParser:
             raise InputError("没有这种游戏 {}，可以选 gomoku（五子棋）或 go（围棋）".format(words[0]))
         size = DEFAULT_SIZE[kind]
         if len(words) >= 2:
-            if not words[1].isdigit():
-                raise InputError("棋盘大小要写成整数，比如 start {} {}".format(words[0], DEFAULT_SIZE[kind]))
-            size = int(words[1])
+            size = self._parse_size(words[0], words[1], DEFAULT_SIZE[kind])
         rule = None
         if len(words) >= 3:
             rule = self._rules.get(words[2].lower())
@@ -82,15 +99,27 @@ class CommandParser:
             raise InputError("start 后面最多三项，游戏类型、棋盘大小、计分方法")
         return Command(name, (kind, size, rule))
 
+    @staticmethod
+    def _parse_size(game, text, default):
+        # 这里只管写法，8 到 19 的范围由后端检查
+        match = SIZE.fullmatch(text)
+        if match is None:
+            raise InputError("棋盘大小要写成整数，比如 start {0} {1}，也可以写成 {1}*{1}".format(game, default))
+        side, other = match.groups()
+        if other is not None and int(other) != int(side):
+            raise InputError("棋盘是正方形，两边要一样大，比如 {0}*{0}".format(int(side)))
+        return int(side)
+
     def _parse_move(self, name, rest):
         if not rest or " " in rest:
             raise InputError("请写一个坐标，比如 move D4，也可以直接输入 D4")
         return Command(name, (rest,))
 
     def _parse_save(self, name, rest):
-        if not rest:
+        path = _unquote(rest)
+        if not path:
             raise InputError("请写上文件名，比如 {} game1.sav".format(name))
-        return Command(name, (rest,))
+        return Command(name, (path,))
 
     _parse_load = _parse_save
 
