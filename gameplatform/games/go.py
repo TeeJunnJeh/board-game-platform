@@ -23,6 +23,12 @@ class GoGame(Game):
     def options(self):
         return {"scoring": self.scoring.key}
 
+    def notice(self):
+        # 再虚着一次就直接终局，结束后也不能悔棋，所以提前说一声
+        if not self.over and self.passes == 1:
+            return "{}如果也虚着，棋局就结束并计分".format(self.current.name)
+        return ""
+
     def _reset_rules(self):
         self.ko_point = None
         self.passes = 0

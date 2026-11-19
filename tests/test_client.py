@@ -181,6 +181,32 @@ class ClientTest(unittest.TestCase):
         for word in ("start", "restart", "move", "pass", "undo", "resign", "save", "load", "hint", "quit"):
             self.assertIn(word, text)
 
+    def test_quit_asks_once_when_the_game_is_not_saved(self):
+        self.run_lines("start go 9", "E5")
+        self.assertIn("还没有保存", self.client.handle("quit"))
+        self.assertTrue(self.client.running)
+        self.run_lines("help")                          # 中间看看帮助不算改动
+        self.assertEqual(self.client.handle("quit"), "已退出平台，再见")
+        self.assertFalse(self.client.running)
+
+    def test_new_moves_after_the_warning_ask_again(self):
+        self.run_lines("start go 9", "E5", "quit", "D5")
+        self.assertIn("还没有保存", self.client.handle("quit"))
+        self.assertTrue(self.client.running)
+
+    def test_no_question_when_nothing_would_be_lost(self):
+        folder = tempfile.mkdtemp()
+        try:
+            for lines in (["start go 9"], ["start go 9", "E5", "undo"], ["start go 9", "E5", "restart"],
+                          ["start go 9", "E5", "save " + os.path.join(folder, "a.sav")],
+                          ["load " + os.path.join(folder, "a.sav")]):
+                with self.subTest(lines=lines):
+                    self.client = ConsoleClient(read=None, write=None)
+                    self.run_lines(*lines)
+                    self.assertEqual(self.client.handle("quit"), "已退出平台，再见")
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
     def test_run_stops_on_quit_and_on_end_of_input(self):
         out = []
         lines = iter(["start go 9", "quit"])

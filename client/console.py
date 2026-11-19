@@ -9,6 +9,7 @@ from .commands import COMMAND_NAMES, CommandParser, InputError
 from .view import ConsoleScreenBuilder, ScreenDirector, pad, usage_line
 
 PROMPT = "请输入指令> "
+CHANGES = ("start", "restart", "move", "pass", "undo", "resign")      # 会改变棋局的指令
 
 
 class ConsoleClient:
@@ -28,6 +29,7 @@ class ConsoleClient:
         self.running = True
         self.message = "欢迎使用棋类对战平台"
         self.last_failed = False
+        self._warn_on_quit = False      # 有没保存的棋时，第一次 quit 先提醒
         self._handlers = {name: getattr(self, "_do_" + name) for name in COMMAND_NAMES}
 
     def run(self):
@@ -47,6 +49,10 @@ class ConsoleClient:
             command = self._parser.parse(line)
             self.message = self._handlers[command.name](*command.args)
             self.last_failed = False
+            if command.name in CHANGES:
+                self._warn_on_quit = self.platform.view.move_count > 0
+            elif command.name in ("save", "load"):
+                self._warn_on_quit = False
         except (InputError, GameError) as e:
             self.message = str(e)
             self.last_failed = True
@@ -104,5 +110,8 @@ class ConsoleClient:
         return "\n".join(lines)
 
     def _do_quit(self):
+        if self._warn_on_quit:
+            self._warn_on_quit = False      # 只提醒一次，再输入 quit 就退出
+            return "这局棋还没有保存。再输入一次 quit 就直接退出，想留下这局可以先用 save 保存"
         self.running = False
         return "已退出平台，再见"

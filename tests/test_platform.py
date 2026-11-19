@@ -117,11 +117,19 @@ class GoPlatformTest(unittest.TestCase):
         self.assertEqual(place(p, "E4"), "黑方落子 E4，提掉白方 1 子，轮到白方")
         self.assertEqual(p.view.captures[BLACK], 1)
         self.assertIn("pass", p.commands())
-        p.pass_turn()
+        self.assertEqual(p.pass_turn(), "白方虚着，轮到黑方。黑方如果也虚着，棋局就结束并计分")
         text = p.pass_turn()
         self.assertIn("双方连续虚着", text)
         self.assertIn("数子法计分", text)
         self.assertEqual(p.state_name, "已结束")
+
+    def test_pass_reminder_after_undo(self):
+        p = GamePlatform()
+        p.start("go", 9)
+        self.assertIn("白方如果也虚着", p.pass_turn())
+        self.assertNotIn("如果也虚着", place(p, "E5"))       # 落子后连续虚着清零
+        # 白方撤回 E5 后又回到黑方刚虚着的局面，再提醒一次
+        self.assertIn("白方如果也虚着", p.undo())
 
 
 if __name__ == "__main__":

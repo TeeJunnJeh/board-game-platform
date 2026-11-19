@@ -118,6 +118,18 @@ class EndAndScoreTest(unittest.TestCase):
         self.assertEqual(land[BLACK], 0)                 # 空点同时挨着黑白两色
         self.assertEqual(land[WHITE], 0)
 
+    def test_one_pass_warns_before_the_game_ends(self):
+        game = GoGame(9)
+        self.assertEqual(game.notice(), "")
+        game.pass_turn()
+        self.assertEqual(game.notice(), "白方如果也虚着，棋局就结束并计分")
+        game.play(at(game, "E5"))                        # 落子后连续虚着清零，不再提醒
+        self.assertEqual(game.notice(), "")
+        game.pass_turn()
+        game.pass_turn()
+        self.assertTrue(game.over)
+        self.assertEqual(game.notice(), "")
+
     def test_a_move_resets_the_pass_count(self):
         game = GoGame(9)
         game.pass_turn()

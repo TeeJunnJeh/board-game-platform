@@ -39,6 +39,10 @@ class Game(ABC):
     def label(self, point):
         return coords.label(point, self.board.size)
 
+    def notice(self):
+        """当前局面需要特别提醒玩家的事，没有就返回空字符串"""
+        return ""
+
     def reset(self):
         """回到开局。重新开始时复用这个对象，不必再建棋盘"""
         self.board.clear()

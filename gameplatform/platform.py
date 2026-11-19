@@ -105,14 +105,20 @@ class GamePlatform:
         if self.game.over:
             self._state = self._over
             return "{}。棋局结束，{}".format(text, self.game.result)
-        return "{}，轮到{}".format(text, self.game.current.name)
+        return self._with_notice("{}，轮到{}".format(text, self.game.current.name))
+
+    def _with_notice(self, text):
+        # 各棋类自己知道什么时候需要提醒，比如围棋再虚着一次就终局
+        notice = self.game.notice()
+        return "{}。{}".format(text, notice) if notice else text
 
     def _undo(self):
         memento = self.history.take_for_undo()
         self.game.restore(memento)
         mover = memento.move.stone
         what = "虚着" if memento.move.kind == PASS else "落在 {} 的子".format(self.game.label(memento.move.point))
-        return "撤回{}{}，{}本局还可以悔棋 {} 次".format(mover.name, what, mover.name, self.history.undo_left(mover))
+        return self._with_notice("撤回{}{}，{}本局还可以悔棋 {} 次".format(
+            mover.name, what, mover.name, self.history.undo_left(mover)))
 
     def _save(self, path):
         replaced = self._storage.save(path, self.game, self.history)
@@ -134,7 +140,8 @@ class GamePlatform:
         self.game, self.history = game, history
         self._state = self._over if game.over else self._playing
         status = "已经结束，{}".format(game.result) if game.over else "轮到{}".format(game.current.name)
-        return "已读取 {}，{} {} 路，共 {} 手，{}".format(path, game.title, game.size, game.move_count, status)
+        return self._with_notice("已读取 {}，{} {} 路，共 {} 手，{}".format(
+            path, game.title, game.size, game.move_count, status))
 
     @staticmethod
     def _replay(game, number, stone, text):
