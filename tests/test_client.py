@@ -5,6 +5,7 @@ import unittest
 
 from client.commands import Command, CommandParser, InputError
 from client.console import ConsoleClient
+from client.session import Session
 from client.view import SIDE_WIDTH, StatusPanel, display_width, wrap
 from gameplatform.stone import BLACK
 
@@ -75,6 +76,43 @@ class WrapTest(unittest.TestCase):
     def test_long_piece_is_cut(self):
         lines = wrap("一" * 40, 10)
         self.assertEqual(lines, ["一" * 5] * 8)
+
+
+class SessionTest(unittest.TestCase):
+    """会话不依赖控制台，图形界面用的也是它"""
+
+    def test_commands_run_without_a_console(self):
+        session = Session()
+        session.execute(Command("move", ("D4",)))
+        self.assertTrue(session.last_failed)
+        self.assertIn("还没有开始游戏", session.message)
+        self.assertIn("开始围棋", session.execute(Command("start", ("go", 9, "territory"))))
+        self.assertFalse(session.last_failed)
+        self.assertEqual(session.platform.view.rule_name, "数目法")
+        self.assertEqual(session.execute(Command("move", ("E5",))), "黑方落子 E5，轮到白方")
+
+    def test_unsaved_changes_are_tracked(self):
+        session = Session()
+        session.execute(Command("start", ("gomoku", 9, None)))
+        self.assertFalse(session.unsaved)               # 一手没下，没有可丢的
+        session.execute(Command("move", ("E5",)))
+        self.assertTrue(session.unsaved)
+        changes = session.changes
+        session.execute(Command("move", ("E5",)))       # 落子失败不算改动
+        self.assertEqual(session.changes, changes)
+        folder = tempfile.mkdtemp()
+        try:
+            session.execute(Command("save", (os.path.join(folder, "a.sav"),)))
+            self.assertFalse(session.unsaved)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def test_hint_switch(self):
+        session = Session()
+        self.assertIn("输入 hint 可以重新显示", session.execute(Command("hint", (None,))))
+        self.assertFalse(session.show_hints)
+        session.execute(Command("hint", (None,)))
+        self.assertTrue(session.show_hints)
 
 
 class ClientTest(unittest.TestCase):

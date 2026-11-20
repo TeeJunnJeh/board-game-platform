@@ -14,6 +14,9 @@ from abc import ABC, abstractmethod
 from gameplatform.coords import LETTERS
 from gameplatform.stone import BLACK, WHITE
 
+from .screen import ScreenBuilder
+from .session import ALWAYS
+
 WIDTH = 60          # 标题和分隔线的宽度
 SIDE_WIDTH = 32     # 棋盘右边信息栏的宽度，19 路棋盘占 45 列，加上间隔和信息栏正好 80 列
 LINE_WIDTH = 78     # 消息超过这个宽度就折行，80 列的窗口也不会被自动断开
@@ -31,7 +34,6 @@ USAGE = {
     "help": ("help", "全部指令"),
     "quit": ("quit", "退出平台"),
 }
-ALWAYS = ("hint", "help", "quit")       # 任何时候都能用的指令
 SYNTAX_WIDTH = 19
 
 
@@ -209,37 +211,6 @@ class Screen(Column):
         return "\n".join(self.render())
 
 
-class ScreenBuilder(ABC):
-    """抽象建造者，每种组件一个建造方法"""
-
-    @abstractmethod
-    def reset(self): ...
-
-    @abstractmethod
-    def build_title(self): ...
-
-    @abstractmethod
-    def build_welcome(self): ...
-
-    @abstractmethod
-    def build_board(self): ...
-
-    @abstractmethod
-    def build_status(self): ...
-
-    @abstractmethod
-    def build_hints(self): ...
-
-    @abstractmethod
-    def build_hint_reminder(self): ...
-
-    @abstractmethod
-    def build_message(self): ...
-
-    @abstractmethod
-    def result(self): ...
-
-
 class ConsoleScreenBuilder(ScreenBuilder):
     """建造控制台用的文字组件，并决定组件摆在哪里。
     有棋盘时，状态和提示放进棋盘右边的信息栏，消息占整行放在最下面。
@@ -281,22 +252,3 @@ class ConsoleScreenBuilder(ScreenBuilder):
 
     def result(self):
         return self._screen
-
-
-class ScreenDirector:
-    """导演者，决定界面由哪些组件组成、先后顺序如何，不关心组件具体怎么画、摆在哪里"""
-
-    def construct(self, builder, started, show_hints):
-        builder.reset()
-        builder.build_title()
-        if started:
-            builder.build_board()
-            builder.build_status()
-        else:
-            builder.build_welcome()
-        if show_hints:
-            builder.build_hints()
-        else:
-            builder.build_hint_reminder()
-        builder.build_message()         # 消息放在最后，紧挨着输入指令的地方
-        return builder.result()
