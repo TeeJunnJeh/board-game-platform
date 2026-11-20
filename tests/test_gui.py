@@ -1,0 +1,260 @@
+import os
+import shutil
+import struct
+import tempfile
+import tkinter as tk
+import unittest
+import zlib
+from types import SimpleNamespace
+from unittest import mock
+
+from client import gui
+from client.gui_view import ERROR, BoardPanel, HintPanel, HintReminder, StatusPanel
+from client.images import COLORS, stone_png
+from gameplatform.stone import BLACK, WHITE
+
+
+def png_pixels(data):
+    """解出 stone_png 生成的图片，返回宽、高和每个像素的 (R, G, B, A)"""
+    width, height = struct.unpack(">II", data[16:24])
+    raw = zlib.decompress(data[data.index(b"IDAT") + 4:data.index(b"IEND") - 8])
+    rows = [raw[y * (width * 4 + 1) + 1:(y + 1) * (width * 4 + 1)] for y in range(height)]
+    return width, height, [[tuple(row[x * 4:x * 4 + 4]) for x in range(width)] for row in rows]
+
+
+class StoneImageTest(unittest.TestCase):
+    def test_stone_is_round_with_a_soft_edge(self):
+        data = stone_png(31, *COLORS[BLACK])
+        self.assertTrue(data.startswith(b"\x89PNG\r\n\x1a\n"))
+        width, height, pixels = png_pixels(data)
+        self.assertEqual((width, height), (31, 31))
+        self.assertEqual(pixels[0][0][3], 0)            # 角上透明
+        self.assertEqual(pixels[15][15][3], 255)        # 中间不透明
+        edge = [p[3] for p in pixels[15]]
+        self.assertTrue(any(0 < a < 255 for a in edge))
+        # 高光在左上方，左上比右下亮
+        self.assertGreater(sum(pixels[10][10][:3]), sum(pixels[20][20][:3]))
+
+    def test_white_stone_has_a_darker_rim(self):
+        _, _, pixels = png_pixels(stone_png(31, *COLORS[WHITE]))
+        self.assertLess(sum(pixels[15][1][:3]), sum(pixels[15][15][:3]))
+
+
+def find(component, kind):
+    """在建造出来的屏幕里找某一类组件"""
+    if isinstance(component, kind):
+        return component
+    for child in getattr(component, "children", ()):
+        found = find(child, kind)
+        if found is not None:
+            return found
+    return None
+
+
+class GuiTest(unittest.TestCase):
+    def setUp(self):
+        try:
+            self.root = tk.Tk()
+        except tk.TclError as e:
+            self.skipTest("没有图形环境：{}".format(e))
+        self.root.withdraw()
+        self.client = gui.GuiClient(self.root)
+        self.controls = self.client.controls
+
+    def tearDown(self):
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass            # 测试里已经关掉了
+
+    def start(self, title, size, rule=None):
+        self.controls.kind.set(title)
+        self.controls.kind.event_generate("<<ComboboxSelected>>")
+        self.controls.size.set(size)
+        if rule:
+            self.controls.rule.set(rule)
+        self.controls.start_button.invoke()
+
+    def board(self):
+        return find(self.client.screen, BoardPanel)
+
+    def click(self, label, dx=0, dy=0):
+        board = self.board()
+        x, y = board.center(board.size - int(label[1:]), "ABCDEFGHJKLMNOPQRST".index(label[0]))
+        board.press(SimpleNamespace(x=x + dx, y=y + dy))
+        return self.client.message
+
+    def enabled(self, widget):
+        return not widget.instate(["disabled"])
+
+    def test_buttons_follow_the_platform_state(self):
+        buttons = self.controls.buttons
+        self.assertEqual([n for n in buttons if self.enabled(buttons[n])], ["load"])
+        self.assertTrue(self.enabled(self.controls.start_button))
+        self.start("五子棋", 9)
+        self.assertEqual(self.client.message, "开始五子棋，9 路棋盘，黑方先走")
+        self.assertFalse(self.enabled(buttons["pass"]))         # 五子棋不能虚着
+        self.assertFalse(self.enabled(self.controls.start_button))
+        self.assertTrue(all(self.enabled(buttons[n]) for n in ("restart", "undo", "resign", "save", "load")))
+        buttons["resign"].invoke()
+        self.assertIn("黑方认输", self.client.message)
+        self.assertEqual(find(self.client.screen, StatusPanel)._turn.cget("text"), "黑方认输，白方获胜")
+        self.assertFalse(self.enabled(buttons["undo"]))
+        self.assertTrue(self.enabled(self.controls.start_button))
+        buttons["undo"].invoke()                                # 停用的按钮点了没有反应
+        self.assertIn("黑方认输", self.client.message)
+
+    def test_start_settings(self):
+        self.start("五子棋", 9)
+        self.client.platform.resign()
+        self.controls.kind.set("围棋")
+        self.controls.kind.event_generate("<<ComboboxSelected>>")
+        self.assertEqual(self.controls.size.get(), "19")       # 换棋类时大小换成默认值
+        self.assertTrue(self.enabled(self.controls.rule))
+        self.controls.kind.set("五子棋")
+        self.controls.kind.event_generate("<<ComboboxSelected>>")
+        self.assertEqual(self.controls.size.get(), "15")
+        self.assertFalse(self.enabled(self.controls.rule))     # 只有围棋能选计分方法
+        self.start("围棋", 13, "数目法")
+        view = self.client.platform.view
+        self.assertEqual((view.title, view.size, view.rule_name), ("围棋", 13, "数目法"))
+
+    def test_click_places_a_stone_and_marks_it(self):
+        self.start("围棋", 9)
+        self.assertEqual(self.click("E5", dx=5, dy=-4), "黑方落子 E5，轮到白方")
+        board = self.board()
+        canvas = board.widget
+        item = board._items[4][4]
+        self.assertEqual(canvas.itemcget(item, "state"), "normal")
+        self.assertEqual(canvas.itemcget(item, "image"), str(self.client._builder._images.get(BLACK, board.diameter)))
+        x0, y0, x1, y1 = canvas.coords(board._marker)
+        self.assertEqual(((x0 + x1) / 2, (y0 + y1) / 2), board.center(4, 4))
+        self.assertEqual(canvas.itemcget(board._marker, "state"), "normal")
+        self.assertIn("上一手 黑方 E5", find(self.client.screen, StatusPanel)._body.cget("text"))
+
+    def test_click_position(self):
+        self.start("围棋", 9)
+        board = self.board()
+        self.assertEqual(board.point_at(*board.center(0, 0)), (0, 0))
+        self.assertEqual(board.point_at(*board.center(8, 8)), (8, 8))
+        x, y = board.center(3, 3)
+        cell = board.center(3, 4)[0] - x
+        self.assertEqual(board.point_at(x + cell * 0.4, y), (3, 3))     # 偏一点也算
+        self.assertIsNone(board.point_at(x + cell / 2, y + cell / 2))      # 四个点中间分不清
+        self.assertIsNone(board.point_at(2, 2))                            # 棋盘外边
+        self.assertIsNone(board.point_at(board.center(8, 8)[0] + cell, y))
+
+    def test_click_between_points_gets_feedback(self):
+        self.start("围棋", 9)
+        board = self.board()
+        x, y = board.center(3, 3)
+        cell = board.center(3, 4)[0] - x
+        board.press(SimpleNamespace(x=x + cell / 2, y=y + cell / 2))
+        self.assertIn("请点在棋盘的交叉点上", self.client.message)
+        self.assertTrue(self.client.last_failed)
+        self.assertEqual(self.client.platform.view.move_count, 0)
+
+    def test_click_after_the_end_points_to_the_buttons(self):
+        self.start("五子棋", 9)
+        self.controls.buttons["resign"].invoke()
+        self.click("E5")
+        self.assertTrue(self.client.last_failed)
+        self.assertIn("点“开始”", self.client.message)
+        self.assertNotIn("start", self.client.message)
+        self.assertEqual(self.client.platform.view.move_count, 0)
+
+    def test_errors_are_shown_in_red(self):
+        self.start("围棋", 9)
+        self.click("E5")
+        self.assertEqual(self.click("E5"), "E5 已经有棋子了")
+        message = self.client.screen.children[-1].widget
+        self.assertEqual(message.cget("fg"), ERROR)
+        self.assertEqual(message.cget("text"), "[出错] E5 已经有棋子了")
+        self.click("D5")
+        self.assertNotEqual(message.cget("fg"), ERROR)
+
+    def test_capture_removes_the_stone_from_the_canvas(self):
+        self.start("围棋", 9)
+        for label in ["D5", "C5", "J9", "E5", "J8", "D6", "J7", "D4"]:
+            self.click(label)
+        board = self.board()
+        self.assertEqual(board.widget.itemcget(board._items[4][3], "state"), "hidden")      # D5 被提掉
+        self.assertIn("提子 黑方 0  白方 1", find(self.client.screen, StatusPanel)._body.cget("text"))
+
+    def test_one_image_for_all_stones_of_a_colour(self):
+        self.start("五子棋", 9)
+        for label in ["A1", "A2", "B1", "B2", "C1"]:
+            self.click(label)
+        board = self.board()
+        canvas = board.widget
+        blacks = {canvas.itemcget(board._items[8][col], "image") for col in range(3)}
+        whites = {canvas.itemcget(board._items[7][col], "image") for col in range(2)}
+        self.assertEqual(len(blacks), 1)
+        self.assertEqual(len(whites), 1)
+        self.assertNotEqual(blacks, whites)
+
+    def test_new_board_size_without_rebuilding_the_screen(self):
+        self.start("围棋", 9)
+        screen, board = self.client.screen, self.board()
+        self.controls.buttons["resign"].invoke()
+        self.start("五子棋", 15)
+        self.assertIs(self.client.screen, screen)
+        self.assertIs(self.board(), board)
+        self.assertEqual(board.size, 15)
+        self.assertEqual(len(board._items), 15)
+        self.assertEqual(board.widget.itemcget(board._marker, "state"), "hidden")
+
+    def test_hints_can_be_hidden_and_shown(self):
+        self.start("五子棋", 9)
+        screen = self.client.screen
+        self.assertIn("点棋盘上的交叉点落子", find(screen, HintPanel).widget.cget("text"))
+        self.controls.hint_button.invoke()
+        self.assertIsNot(self.client.screen, screen)            # 版面变了，重新建造
+        self.assertIsNone(find(self.client.screen, HintPanel))
+        self.assertIsNotNone(find(self.client.screen, HintReminder))
+        self.assertEqual(self.controls.hint_button.cget("text"), "显示提示")
+        self.assertIn("点“显示提示”可以重新显示", self.client.message)
+        self.controls.hint_button.invoke()
+        self.assertIsNotNone(find(self.client.screen, HintPanel))
+
+    def test_save_and_load_through_dialogs(self):
+        folder = tempfile.mkdtemp()
+        try:
+            path = os.path.join(folder, "对局.sav")
+            self.start("围棋", 9)
+            self.click("E5")
+            self.click("D5")
+            with mock.patch.object(gui.filedialog, "asksaveasfilename", return_value=path):
+                self.controls.buttons["save"].invoke()
+            self.assertIn("已把当前局面保存到", self.client.message)
+            self.assertFalse(self.client.unsaved)
+            self.controls.buttons["restart"].invoke()
+            with mock.patch.object(gui.filedialog, "askopenfilename", return_value=path):
+                self.controls.buttons["load"].invoke()
+            self.assertIn("共 2 手", self.client.message)
+            self.assertEqual(self.board().widget.itemcget(self.board()._items[4][3], "state"), "normal")
+            with mock.patch.object(gui.filedialog, "askopenfilename", return_value=""):
+                self.controls.buttons["load"].invoke()
+            self.assertEqual(self.client.message, "没有选择文件，当前局面不变")
+            self.assertFalse(self.client.last_failed)
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def test_quit_asks_only_when_something_would_be_lost(self):
+        with mock.patch.object(gui.messagebox, "askyesno") as ask:
+            self.start("围棋", 9)
+            self.client.quit()
+            ask.assert_not_called()
+        self.setUp()
+        self.start("围棋", 9)
+        self.click("E5")
+        with mock.patch.object(gui.messagebox, "askyesno", return_value=False):
+            self.assertFalse(self.client.quit())
+        self.assertIn("已取消退出", self.client.message)
+        self.assertTrue(self.root.winfo_exists())               # 窗口还在
+        with mock.patch.object(gui.messagebox, "askyesno", return_value=True):
+            self.assertTrue(self.client.quit())
+
+
+if __name__ == "__main__":
+    unittest.main()

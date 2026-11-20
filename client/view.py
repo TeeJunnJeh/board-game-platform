@@ -214,7 +214,7 @@ class Screen(Column):
 class ConsoleScreenBuilder(ScreenBuilder):
     """建造控制台用的文字组件，并决定组件摆在哪里。
     有棋盘时，状态和提示放进棋盘右边的信息栏，消息占整行放在最下面。
-    以后做图形界面时，另写一个建造者建图形组件，导演者不用改"""
+    图形界面另有自己的建造者（gui_view.py），导演者是同一个"""
 
     def __init__(self, view, client):
         self._view = view
