@@ -28,7 +28,7 @@ python run_tests.py
 
 第二种写法会按测试文件汇总项数和结果。
 
-按写好的指令演示一个场景，场景有 errors、gomoku、go、undo_save、hints
+按写好的指令演示一个场景，场景有 errors、gomoku、go、score、undo_save、hints
 
 ```
 python demo.py go
