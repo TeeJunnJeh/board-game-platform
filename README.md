@@ -14,6 +14,15 @@ python main.py
 
 ```
 python -m unittest discover -s tests -v
+python run_tests.py
+```
+
+第二种写法会按测试文件汇总项数和结果。
+
+按写好的指令演示一个场景，场景有 errors、gomoku、go、undo_save、hints
+
+```
+python demo.py go
 ```
 
 ## 指令
@@ -41,4 +50,6 @@ gameplatform/   平台后端，负责棋局状态和规则判断
 client/         控制台客户端，负责读指令、显示界面
 tests/          单元测试
 docs/           设计文档
+demo.py         演示脚本，用来生成测试截图
+run_tests.py    运行全部测试并按文件汇总
 ```
