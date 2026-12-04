@@ -272,6 +272,47 @@ class GuiTest(unittest.TestCase):
         self.assertEqual(board.widget.find_withtag("legal"), ())
         self.assertEqual(self.click("E5"), "黑方落子 E5，轮到白方")
 
+    def choose_seat(self, stone, text):
+        box = self.controls.seat_boxes[stone]
+        box.set(text)
+        box.event_generate("<<ComboboxSelected>>")
+
+    def test_play_against_the_ai(self):
+        self.choose_seat(WHITE, "AI 二级")
+        self.assertEqual(self.client.message, "白方现在是 AI（二级）")
+        self.start("五子棋", 9)
+        self.assertFalse(self.enabled(self.controls.seat_boxes[WHITE]))      # 对局中不能换人
+        self.click("E5")
+        self.assertIsNotNone(self.client._ai_job)                            # AI 等一下再走
+        self.click("D4")
+        self.assertIn("请稍等", self.client.message)
+        self.client.ai_step()
+        self.assertEqual(self.client.platform.view.move_count, 2)
+        self.assertIsNone(self.client._ai_job)
+        self.assertIn("白方 AI（二级）", find(self.client.screen, StatusPanel)._body.cget("text"))
+        self.controls.buttons["undo"].invoke()
+        self.assertEqual(self.client.platform.view.move_count, 0)
+
+    def test_two_ais_can_be_paused(self):
+        self.choose_seat(BLACK, "AI 一级")
+        self.choose_seat(WHITE, "AI 一级")
+        self.start("黑白棋", 8)
+        self.assertTrue(self.enabled(self.controls.pause_button))
+        self.client.ai_step()
+        self.controls.pause_button.invoke()
+        self.assertEqual(self.controls.pause_button.cget("text"), "继续")
+        if self.client._ai_job is not None:
+            self.client.ai_step()                       # 暂停前约好的那一步不会再走
+        self.assertEqual(self.client.platform.view.move_count, 1)
+        self.controls.pause_button.invoke()
+        self.assertEqual(self.client.message, "AI 接着往下走")
+        while self.client._ai_job is not None:
+            self.client.ai_step()
+        self.assertTrue(self.client.platform.view.over)
+        self.assertFalse(self.enabled(self.controls.pause_button))
+        self.choose_seat(BLACK, "真人")
+        self.assertEqual(self.controls.seat_boxes[BLACK].get(), "真人")
+
     def test_quit_asks_only_when_something_would_be_lost(self):
         with mock.patch.object(gui.messagebox, "askyesno") as ask:
             self.start("围棋", 9)

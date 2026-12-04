@@ -1,11 +1,13 @@
 """平台后端的外观。"""
 
 import os
+import random
 
-from . import coords
-from .errors import GameError, SettingError, StorageError
+from . import ai, coords
+from .errors import CommandNotAllowedError, GameError, SettingError, StorageError, UndoError
 from .games.factory import GameFactory
 from .history import DEFAULT_UNDO_LIMIT, MoveHistory
+from .players import AIPlayer, Guest
 from .record import PASS
 from .states import IdleState, OverState, PlayingState
 from .stone import BLACK, WHITE, Stone
@@ -17,12 +19,14 @@ class GamePlatform:
     每个操作先交给当前阶段的状态对象，由它决定能不能做；能做的再回到这里执行。
     成功时返回一句给用户看的反馈，失败时抛出 GameError，消息同样可以直接显示"""
 
-    def __init__(self, factory=None, storage=None, undo_limit=DEFAULT_UNDO_LIMIT):
+    def __init__(self, factory=None, storage=None, undo_limit=DEFAULT_UNDO_LIMIT, rng=None):
         self._factory = factory or GameFactory.standard()
         self._storage = storage or GameStorage()
         self._undo_limit = undo_limit
+        self._rng = rng or random.Random()      # AI 用的随机数，测试时可以传固定种子
         self.game = None
         self.history = MoveHistory(undo_limit)
+        self.seats = {BLACK: Guest(), WHITE: Guest()}
         # 三个状态对象各建一次，切换阶段时只换引用
         self._idle, self._playing, self._over = IdleState(), PlayingState(), OverState()
         self._state = self._idle
@@ -52,6 +56,16 @@ class GamePlatform:
     def load(self, path):
         return self._state.load(self, path)
 
+    def ai_move(self):
+        """让轮到的一方自己走一步，只有轮到 AI 时才有用"""
+        return self._state.ai_move(self)
+
+    def set_ai(self, stone, level):
+        return self._state.change_seat(self, stone, lambda: self._new_ai(level))
+
+    def set_guest(self, stone):
+        return self._state.change_seat(self, stone, Guest)
+
     def kinds(self):
         return self._factory.kinds()
 
@@ -73,6 +87,10 @@ class GamePlatform:
 
     def _start_game(self, kind, size, options):
         game = self._factory.create(kind, size, **options)     # 设置不对会在这里出错，原来的棋局不受影响
+        for stone, player in self.seats.items():
+            if player.is_ai and player.level not in ai.levels(game.key):
+                raise SettingError("{}没有{} AI，请先给{}换一个级别".format(
+                    game.title, ai.level_name(player.level), stone.name))
         self.game = game
         self.history.clear()
         self._state = self._playing
@@ -104,9 +122,17 @@ class GamePlatform:
         return self._after_move("{}虚着".format(mover.name))
 
     def _resign(self):
-        self.history.push(self.game.resign())
+        # 只有一方是真人时，认输的总是真人，不管现在轮到谁
+        humans = [s for s in (BLACK, WHITE) if not self.seats[s].is_ai]
+        loser = humans[0] if len(humans) == 1 else self.game.current
+        self.history.push(self.game.resign(loser))
         self._state = self._over
         return "棋局结束，{}".format(self.game.result)
+
+    def _check_human_turn(self):
+        player = self.seats[self.game.current]
+        if player.is_ai:
+            raise CommandNotAllowedError("现在轮到{}，由{}来下，请稍等".format(self.game.current.name, player.name))
 
     def _after_move(self, text):
         if self.game.over:
@@ -119,13 +145,52 @@ class GamePlatform:
         notice = self.game.notice()
         return "{}。{}".format(text, notice) if notice else text
 
+    def _ai_move(self):
+        game = self.game
+        choice = self.seats[game.current].decide(game)
+        if choice is None:
+            raise CommandNotAllowedError("现在轮到{}，要等{}自己下".format(game.current.name, self.seats[game.current].name))
+        if choice == PASS:
+            return self._pass()
+        return self._place(choice.row, choice.col)
+
+    def _new_ai(self, level):
+        if level not in ai.all_levels():
+            raise SettingError("AI 的级别可以选 {}".format("、".join(map(str, ai.all_levels()))))
+        return AIPlayer(level, self._rng)
+
+    def _change_seat(self, stone, make_player):
+        player = self.seats[stone] = make_player()
+        gap = " " if player.name[:1].isascii() else ""      # 中文和英文之间空一格
+        return "{}现在是{}{}".format(stone.name, gap, player.name)
+
     def _undo(self):
-        memento = self.history.take_for_undo()
-        self.game.restore(memento)
-        mover = memento.move.stone
-        what = "虚着" if memento.move.kind == PASS else "落在 {} 的子".format(self.game.label(memento.move.point))
-        return self._with_notice("撤回{}{}，{}本局还可以悔棋 {} 次".format(
-            mover.name, what, mover.name, self.history.undo_left(mover)))
+        robots = [s for s in (BLACK, WHITE) if self.seats[s].is_ai]
+        if len(robots) == 2:
+            raise UndoError("双方都是 AI，不能悔棋")
+        moves = self.history.moves()
+        if not robots:
+            if not moves:
+                raise UndoError("还没有可以悔的棋")
+            owner, count = moves[-1].stone, 1
+        else:
+            # 和 AI 下的时候，退回到真人上一手之前，AI 在那之后跟着下的也一起撤掉，只算真人悔了一次
+            owner = robots[0].opponent
+            count = 1
+            while count <= len(moves) and moves[-count].stone is not owner:
+                count += 1
+            if count > len(moves):
+                raise UndoError("{}还没有下过棋，没有可以悔的".format(owner.name))
+        undone = []
+        for memento in self.history.take_several(count, owner):
+            self.game.restore(memento)
+            undone.append(self._describe(memento.move))
+        return self._with_notice("撤回{}，{}本局还可以悔棋 {} 次".format(
+            "、".join(reversed(undone)), owner.name, self.history.undo_left(owner)))
+
+    def _describe(self, move):
+        what = "虚着" if move.kind == PASS else "落在 {} 的子".format(self.game.label(move.point))
+        return move.stone.name + what
 
     def _save(self, path):
         replaced = self._storage.save(path, self.game, self.history)
@@ -155,12 +220,12 @@ class GamePlatform:
         try:
             if game.over:
                 raise StorageError("棋局在这一步之前已经结束")
+            if text == "resign":
+                return game.resign(stone)       # 认输不一定是轮到的一方
             if stone is not game.current:
                 raise StorageError("这一步应该由{}走".format(game.current.name))
             if text == "pass":
                 return game.pass_turn()
-            if text == "resign":
-                return game.resign()
             return game.play(game.board.point(*coords.parse(text, game.size)))
         except GameError as e:
             raise StorageError("存档第 {} 步 {} 不合法（{}）".format(number, text, e))
@@ -188,6 +253,16 @@ class GameView:
     @property
     def commands(self):
         return self._platform.commands()
+
+    def player(self, stone):
+        """坐在 stone 这一方的是谁。只用来显示名字和战绩"""
+        return self._platform.seats[stone]
+
+    @property
+    def ai_to_move(self):
+        """对局正在进行，而且轮到 AI 走"""
+        p = self._platform
+        return "move" in p.commands() and p.seats[p.game.current].is_ai
 
     @property
     def title(self):

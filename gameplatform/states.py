@@ -36,6 +36,12 @@ class PlatformState(ABC):
     def load(self, platform, path):
         return platform._load(path)         # 任何阶段都可以读档
 
+    def ai_move(self, platform):
+        self._deny("让 AI 落子")
+
+    def change_seat(self, platform, stone, make_player):
+        self._deny("换人")
+
     def _deny(self, action):
         raise CommandNotAllowedError(self._reason(action))
 
@@ -46,10 +52,13 @@ class PlatformState(ABC):
 
 class IdleState(PlatformState):
     name = "未开始"
-    commands = ("start", "load")
+    commands = ("start", "load", "ai", "guest")
 
     def start(self, platform, kind, size, options):
         return platform._start_game(kind, size, options)
+
+    def change_seat(self, platform, stone, make_player):
+        return platform._change_seat(stone, make_player)
 
     def _reason(self, action):
         return "还没有开始游戏，不能{}。请先用 start 开始一局，或者用 load 读取存档".format(action)
@@ -63,9 +72,11 @@ class PlayingState(PlatformState):
         return platform._restart_game()
 
     def place(self, platform, row, col):
+        platform._check_human_turn()
         return platform._place(row, col)
 
     def pass_turn(self, platform):
+        platform._check_human_turn()
         return platform._pass()
 
     def undo(self, platform):
@@ -77,16 +88,24 @@ class PlayingState(PlatformState):
     def save(self, platform, path):
         return platform._save(path)
 
+    def ai_move(self, platform):
+        return platform._ai_move()
+
     def _reason(self, action):
+        if action == "换人":
+            return "对局正在进行，不能换人。要换人请等这局结束，或者先认输"
         return "对局正在进行，不能{}。想换一局可以用 restart 重新开始，或者先认输".format(action)
 
 
 class OverState(PlatformState):
     name = "已结束"
-    commands = ("start", "restart", "save", "load")
+    commands = ("start", "restart", "save", "load", "ai", "guest")
 
     def start(self, platform, kind, size, options):
         return platform._start_game(kind, size, options)
+
+    def change_seat(self, platform, stone, make_player):
+        return platform._change_seat(stone, make_player)
 
     def restart(self, platform):
         return platform._restart_game()

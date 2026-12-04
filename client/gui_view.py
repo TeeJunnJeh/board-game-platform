@@ -35,6 +35,9 @@ USAGE = {
     "resign": "点“认输”投子认负",
     "restart": "点“重新开始”按原来的设置重下",
     "save": "点“保存”把局面存到文件",
+    "ai": "在“黑方”“白方”下拉框里选 AI 和级别",
+    "guest": "下拉框里选“真人”换回真人来下",
+    "continue": "点“继续”让 AI 接着下",
     "hint": "点“隐藏提示”收起这些提示",
     "help": "点“帮助”查看用法和规则",
     "quit": "点“退出”或关闭窗口",
@@ -271,6 +274,10 @@ class StatusPanel(GuiComponent):
         else:
             self._turn.configure(text=" 轮到{}".format(v.current.name), image=self._images.get(v.current, 18))
         lines = []
+        for stone in (BLACK, WHITE):
+            player = v.player(stone)
+            record = player.record_text()
+            lines.append("{} {}{}".format(stone.name, player.name, "（{}）".format(record) if record else ""))
         if v.counts is not None:
             lines.append("棋子数 {} {}  {} {}".format(BLACK.name, v.counts[BLACK], WHITE.name, v.counts[WHITE]))
         if v.last_move:
@@ -285,13 +292,14 @@ class StatusPanel(GuiComponent):
 
 
 class HintPanel(GuiComponent):
-    def __init__(self, parent, view, width):
-        self._view = view
+    def __init__(self, parent, session, width):
+        self._session = session
+        self._view = session.platform.view
         self.widget = tk.Label(parent, bg=BG, fg=TEXT, font=FONT, justify="left", anchor="w", wraplength=width)
 
     def refresh(self):
         lines = ["现在可以做的操作（{}）".format(self._view.state_name)]
-        for name in self._view.commands + ALWAYS:
+        for name in self._view.commands + self._session.extra_commands() + ALWAYS:
             text = USAGE[name]
             if name == "move" and self._view.on_cells:
                 text = "点棋盘上的格子落子"
@@ -357,7 +365,7 @@ class GuiScreenBuilder(ScreenBuilder):
         self._side.add(StatusPanel(self._side.widget, self._view, self._images, self._side_width), fill="x")
 
     def build_hints(self):
-        self._side.add(HintPanel(self._side.widget, self._view, self._side_width), fill="x", pady=(14, 0))
+        self._side.add(HintPanel(self._side.widget, self._session, self._side_width), fill="x", pady=(14, 0))
 
     def build_hint_reminder(self):
         self._side.add(HintReminder(self._side.widget), pady=(14, 0))

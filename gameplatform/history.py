@@ -37,11 +37,17 @@ class MoveHistory:
         # 悔棋撤回的是最后一手，次数记在下这一手的一方
         if not self._mementos:
             raise UndoError("还没有可以悔的棋")
-        owner = self._mementos[-1].move.stone
+        return self.take_several(1, self._mementos[-1].move.stone)[0]
+
+    def take_several(self, count, owner):
+        """一次悔掉最后 count 手，只算 owner 悔了一次。和 AI 下时用，AI 跟着下的那几手和真人那一手一起撤回。
+        返回的备忘录最后一手在前，按顺序交给棋局撤回就行"""
         if self._undo_used[owner] >= self.undo_limit:
             raise UndoError("{}的悔棋次数已经用完，每局最多 {} 次".format(owner.name, self.undo_limit))
         self._undo_used[owner] += 1
-        return self._mementos.pop()
+        taken = self._mementos[-count:]
+        del self._mementos[-count:]
+        return taken[::-1]
 
     def restore_undo_used(self, stone, used):
         if type(used) is not int or not 0 <= used <= self.undo_limit:

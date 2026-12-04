@@ -4,6 +4,8 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from gameplatform.stone import BLACK, WHITE
+
 
 class InputError(Exception):
     """指令写法不对，在客户端就能发现，不必交给后端"""
@@ -24,6 +26,9 @@ COMMAND_NAMES = {
     "resign": ("resign", "认输", "投子认负"),
     "save": ("save", "保存"),
     "load": ("load", "读取", "读档"),
+    "ai": ("ai", "电脑"),
+    "guest": ("guest", "游客", "真人"),
+    "continue": ("continue", "继续"),
     "hint": ("hint", "提示"),
     "help": ("help", "帮助"),
     "quit": ("quit", "exit", "退出"),
@@ -31,6 +36,8 @@ COMMAND_NAMES = {
 GAME_NAMES = {"gomoku": ("gomoku", "五子棋"), "go": ("go", "围棋"), "othello": ("othello", "reversi", "黑白棋", "翻转棋")}
 RULE_NAMES = {"area": ("area", "数子", "数子法"), "territory": ("territory", "数目", "数目法")}
 DEFAULT_SIZE = {"gomoku": 15, "go": 19, "othello": 8}
+SEAT_NAMES = {BLACK: ("black", "b", "x", "黑", "黑方", "黑棋"), WHITE: ("white", "w", "o", "白", "白方", "白棋")}
+LEVEL_NAMES = {1: ("1", "一", "一级"), 2: ("2", "二", "二级"), 3: ("3", "三", "三级")}
 ON_WORDS, OFF_WORDS = ("on", "show", "显示"), ("off", "hide", "隐藏")
 COORD = re.compile(r"[A-Za-z]\d{1,2}")
 SIZE = re.compile(r"(\d+)(?:路|[x*×](\d+))?", re.IGNORECASE)     # 9、9路、9x9、9*9 都可以
@@ -58,6 +65,8 @@ class CommandParser:
         self._commands = _lookup(COMMAND_NAMES)
         self._games = _lookup(GAME_NAMES)
         self._rules = _lookup(RULE_NAMES)
+        self._seats = _lookup(SEAT_NAMES)
+        self._levels = _lookup(LEVEL_NAMES)
 
     def parse(self, line):
         words = line.split(None, 1)         # 空格、Tab、全角空格都算分隔
@@ -122,6 +131,26 @@ class CommandParser:
         return Command(name, (path,))
 
     _parse_load = _parse_save
+
+    def _parse_ai(self, name, rest):
+        words = rest.split()
+        if len(words) != 2:
+            raise InputError("请写上哪一方和 AI 的级别，比如 ai 白 2 让白方由二级 AI 来下")
+        level = self._levels.get(words[1].lower())
+        if level is None:
+            raise InputError("AI 的级别写成数字，比如 ai 白 1 或 ai 白 2")
+        return Command(name, (self._seat(words[0]), level))
+
+    def _parse_guest(self, name, rest):
+        if not rest or " " in rest:
+            raise InputError("请写上哪一方，比如 guest 白 让白方换回真人来下")
+        return Command(name, (self._seat(rest),))
+
+    def _seat(self, word):
+        stone = self._seats.get(word.lower())
+        if stone is None:
+            raise InputError("{} 不是黑方或白方，可以写 黑、白，或者 black、white".format(word))
+        return stone
 
     def _parse_hint(self, name, rest):
         word = rest.lower()

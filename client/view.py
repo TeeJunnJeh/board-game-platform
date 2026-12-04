@@ -30,6 +30,9 @@ USAGE = {
     "resign": ("resign", "投子认负"),
     "restart": ("restart", "重新开始"),
     "save": ("save 文件名", "保存局面"),
+    "ai": ("ai 白 2", "换成 AI"),
+    "guest": ("guest 白", "换回真人"),
+    "continue": ("continue", "继续对弈"),
     "hint": ("hint", "隐藏提示"),
     "help": ("help", "全部指令"),
     "quit": ("quit", "退出平台"),
@@ -110,9 +113,20 @@ class TitleBar(Component):
 
 
 class WelcomePanel(Component):
+    def __init__(self, view):
+        self._view = view
+
     def render(self):
         return ["还没有开始对局。可以下五子棋（gomoku）、围棋（go）或黑白棋（othello），",
-                "棋盘大小 8 到 19（黑白棋只能是双数），例如输入 start go 9 开始一局 9 路围棋。"]
+                "棋盘大小 8 到 19（黑白棋只能是双数），例如输入 start go 9 开始一局 9 路围棋。",
+                "现在的对弈双方 " + "，".join(seat_text(self._view, s) for s in (BLACK, WHITE))]
+
+
+def seat_text(view, stone):
+    """某一方是谁，有战绩的带上战绩"""
+    player = view.player(stone)
+    record = player.record_text()
+    return "{} {}{}".format(stone.name, player.name, "（{}）".format(record) if record else "")
 
 
 class BoardPanel(Component):
@@ -165,7 +179,9 @@ class StatusPanel(Component):
                  "{}  共 {} 手".format(v.state_name, v.move_count)]
         if not v.over:
             lines.append("轮到 {}({})".format(v.current.name, v.current.symbol))
-        lines.append("{} {}  {} {}".format(BLACK.name, BLACK.symbol, WHITE.name, WHITE.symbol))
+        for stone in (BLACK, WHITE):
+            first, *rest = wrap(stone.symbol + " " + seat_text(v, stone), SIDE_WIDTH)
+            lines += [first] + ["  " + text for text in rest]
         if v.counts is not None:
             lines.append("棋子数 {} {}  {} {}".format(BLACK.name, v.counts[BLACK], WHITE.name, v.counts[WHITE]))
             if not v.over:
@@ -199,12 +215,14 @@ class MessagePanel(Component):
 
 
 class HintPanel(Component):
-    def __init__(self, view):
+    def __init__(self, view, client):
         self._view = view
+        self._client = client
 
     def render(self):
         lines = ["", "现在可以用的指令（{}）".format(self._view.state_name)]
-        lines += ["  " + usage_line(name) for name in self._view.commands + ALWAYS]
+        names = self._view.commands + self._client.extra_commands() + ALWAYS
+        lines += ["  " + usage_line(name) for name in names]
         return lines
 
 
@@ -238,7 +256,7 @@ class ConsoleScreenBuilder(ScreenBuilder):
         self._screen.add(TitleBar())
 
     def build_welcome(self):
-        self._screen.add(WelcomePanel())
+        self._screen.add(WelcomePanel(self._view))
 
     def build_board(self):
         self._side = Column()
@@ -248,7 +266,7 @@ class ConsoleScreenBuilder(ScreenBuilder):
         self._place(StatusPanel(self._view))
 
     def build_hints(self):
-        self._place(HintPanel(self._view))
+        self._place(HintPanel(self._view, self._client))
 
     def build_hint_reminder(self):
         self._place(HintReminder())

@@ -6,6 +6,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from gameplatform.board import MAX_SIZE, MIN_SIZE
 from gameplatform.coords import LETTERS
+from gameplatform.stone import BLACK, WHITE
 
 from .commands import DEFAULT_SIZE, Command
 from .gui_view import BG, FONT, GuiScreenBuilder
@@ -15,6 +16,8 @@ from .session import Session
 
 RULES = {"数子法": "area", "数目法": "territory"}
 SAVE_TYPES = [("棋局存档", "*.sav"), ("所有文件", "*.*")]
+SEAT_CHOICES = {"真人": None, "AI 一级": 1, "AI 二级": 2}
+AI_DELAY = 500      # AI 落子前停顿的毫秒数，让人先看清上一手
 
 
 class ControlBar:
@@ -41,6 +44,18 @@ class ControlBar:
             if text:
                 tk.Label(settings, text=text, bg=BG, font=FONT).pack(side="left", padx=(0, 4))
             widget.pack(side="left", padx=(0, 14))
+
+        seats = tk.Frame(self.widget, bg=BG)
+        seats.pack(side="top", anchor="w", pady=(6, 0))
+        self.seat_boxes = {}
+        for stone in (BLACK, WHITE):
+            tk.Label(seats, text=stone.name, bg=BG, font=FONT).pack(side="left", padx=(0, 4))
+            box = ttk.Combobox(seats, values=list(SEAT_CHOICES), state="readonly", width=8, font=FONT)
+            box.bind("<<ComboboxSelected>>", lambda event, s=stone: self._seat_changed(s))
+            box.pack(side="left", padx=(0, 14))
+            self.seat_boxes[stone] = box
+        self.pause_button = ttk.Button(seats, command=client.toggle_pause)
+        self.pause_button.pack(side="left")
 
         self.buttons = {}
         for name, text, action in (("restart", "重新开始", lambda: client.send(Command("restart"))),
@@ -72,19 +87,38 @@ class ControlBar:
         rule = RULES[self.rule.get()] if key == "go" else None      # 只有围棋有计分方法可选
         self._client.send(Command("start", (key, int(self.size.get()), rule)))
 
+    def _seat_changed(self, stone):
+        level = SEAT_CHOICES[self.seat_boxes[stone].get()]
+        self._client.send(Command("guest", (stone,)) if level is None else Command("ai", (stone, level)))
+
     def refresh(self):
-        commands = self._client.platform.view.commands
+        client = self._client
+        view = client.platform.view
+        commands = view.commands
         for name, button in self.buttons.items():
             _enable(button, name in commands)
         can_start = "start" in commands
         for widget in (self.kind, self.size, self.start_button):
             _enable(widget, can_start)
         _enable(self.rule, can_start and self._kind_key() == "go")
-        self.hint_button.configure(text="隐藏提示" if self._client.show_hints else "显示提示")
+        # 下拉框总是显示平台上实际坐着的是谁，换人失败时也会变回去
+        for stone, box in self.seat_boxes.items():
+            player = view.player(stone)
+            box.set(seat_choice(player))
+            _enable(box, "ai" in commands)
+        self.pause_button.configure(text="继续" if client.paused else "暂停")
+        _enable(self.pause_button, client.both_ai and view.ai_to_move)
+        self.hint_button.configure(text="隐藏提示" if client.show_hints else "显示提示")
 
 
 def _enable(widget, on):
     widget.state(["!disabled"] if on else ["disabled"])
+
+
+def seat_choice(player):
+    if not player.is_ai:
+        return "真人"
+    return next(text for text, level in SEAT_CHOICES.items() if level == player.level)
 
 
 class GuiClient(Session):
@@ -105,6 +139,8 @@ class GuiClient(Session):
         self._director = ScreenDirector()
         self._builder = GuiScreenBuilder(master, self, StoneImages(master), self.click, self.missed, board,
                                          round(290 * scale))
+        self.ai_delay = AI_DELAY
+        self._ai_job = None
         self.controls = ControlBar(master, self)
         self.controls.widget.pack(side="top", fill="x", pady=(0, 10))
         self.screen = None
@@ -116,6 +152,23 @@ class GuiClient(Session):
         self.execute(command)
         self.refresh()
         return self.message
+
+    def toggle_pause(self):
+        if self.paused:
+            return self.send(Command("continue"))
+        self.paused = True
+        return self._tell("已暂停，点“继续”让 AI 接着下，也可以保存、认输或者重新开始")
+
+    def ai_step(self):
+        """轮到 AI 时由定时器调用，走一步以后刷新，刷新时如果还轮到 AI 就再约下一步"""
+        self._ai_job = None
+        if self.platform.view.ai_to_move and not (self.both_ai and self.paused):
+            self.send(Command("ai_move"))
+
+    def _schedule_ai(self):
+        # 不在点击的处理过程中直接让 AI 走，先让窗口画出真人这一手，停一下再走
+        if self._ai_job is None and self.platform.view.ai_to_move and not (self.both_ai and self.paused):
+            self._ai_job = self.master.after(self.ai_delay, self.ai_step)
 
     def click(self, row, col):
         if "move" not in self.platform.view.commands:
@@ -154,6 +207,8 @@ class GuiClient(Session):
             "五子棋和围棋点交叉点落子，黑白棋点格子落子，红点标出的是最后一手。",
             "虚着只有围棋可以用，双方连续虚着就终局计分。",
             "每方每局可以悔棋 {} 次，棋局结束后不能悔棋。".format(self.platform.view.undo_limit),
+            "开局前在“黑方”“白方”下拉框里选真人或 AI。和 AI 下时悔棋会把 AI 跟着下的那一手一起撤回；",
+            "双方都是 AI 时会自己下完，可以点“暂停”。",
             "“保存”和“读取”会打开文件对话框，存档和控制台版通用。",
             "",
             "五子棋不设禁手，连成五子或更多就赢，棋盘下满算平局。",
@@ -167,6 +222,8 @@ class GuiClient(Session):
                                                     icon="warning"):
             self._tell("已取消退出，可以先点“保存”把这局存下来")
             return False
+        if self._ai_job is not None:
+            self.master.after_cancel(self._ai_job)
         self.master.destroy()
         return True
 
@@ -188,6 +245,7 @@ class GuiClient(Session):
             self._layout = layout
         self.screen.refresh()
         self.controls.refresh()
+        self._schedule_ai()
 
 
 def run():

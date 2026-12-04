@@ -14,7 +14,7 @@ class IdleTest(unittest.TestCase):
     def test_only_start_and_load_before_a_game(self):
         p = GamePlatform()
         self.assertEqual(p.state_name, "未开始")
-        self.assertEqual(p.commands(), ("start", "load"))
+        self.assertEqual(p.commands(), ("start", "load", "ai", "guest"))
         for action in (lambda: p.place(0, 0), p.pass_turn, p.undo, p.resign, p.restart, lambda: p.save("x.sav")):
             with self.assertRaises(CommandNotAllowedError):
                 action()
@@ -91,7 +91,7 @@ class PlayingTest(unittest.TestCase):
         for action in (lambda: place(self.p, "A1"), self.p.undo, self.p.resign):
             with self.assertRaises(CommandNotAllowedError):
                 action()
-        self.assertEqual(self.p.commands(), ("start", "restart", "save", "load"))
+        self.assertEqual(self.p.commands(), ("start", "restart", "save", "load", "ai", "guest"))
 
     def test_five_in_a_row_through_the_platform(self):
         for b, w in zip(["A1", "B1", "C1", "D1"], ["A2", "B2", "C2", "D2"]):

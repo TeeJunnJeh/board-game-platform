@@ -84,9 +84,10 @@ class Game(ABC):
         memento = self._pass()
         return self._next_turn(memento)
 
-    def resign(self):
+    def resign(self, loser=None):
+        """loser 认输，不给就是轮到的一方。和 AI 下的时候，轮到 AI 时真人也可以认输"""
         self._ensure_running()
-        loser = self.current
+        loser = loser or self.current
         self._end(loser.opponent, "{}认输".format(loser.name))
         return MoveMemento(Move(RESIGN, loser))
 

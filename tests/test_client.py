@@ -1,4 +1,5 @@
 import os
+import random
 import shutil
 import tempfile
 import unittest
@@ -7,7 +8,8 @@ from client.commands import Command, CommandParser, InputError
 from client.console import ConsoleClient
 from client.session import Session
 from client.view import SIDE_WIDTH, StatusPanel, display_width, wrap
-from gameplatform.stone import BLACK
+from gameplatform.platform import GamePlatform
+from gameplatform.stone import BLACK, WHITE
 
 
 class ParserTest(unittest.TestCase):
@@ -257,6 +259,63 @@ class ClientTest(unittest.TestCase):
 
         ConsoleClient(read=no_more, write=out.append).run()
         self.assertIn("输入结束", out[-1])
+
+
+class AiClientTest(unittest.TestCase):
+    def setUp(self):
+        self.client = ConsoleClient(platform=GamePlatform(rng=random.Random(2)), read=None, write=None, delay=0)
+
+    def test_parse_seat_commands(self):
+        parser = CommandParser()
+        self.assertEqual(parser.parse("ai 白 2"), Command("ai", (WHITE, 2)))
+        self.assertEqual(parser.parse("电脑 black 一级"), Command("ai", (BLACK, 1)))
+        self.assertEqual(parser.parse("guest 黑方"), Command("guest", (BLACK,)))
+        self.assertEqual(parser.parse("继续"), Command("continue"))
+        for line in ("ai 白", "ai 红 2", "ai 白 x", "guest", "guest 黑 白", "continue now"):
+            with self.subTest(line=line):
+                with self.assertRaises(InputError):
+                    parser.parse(line)
+
+    def test_ai_replies_right_after_the_human(self):
+        self.client.handle("ai 白 2")
+        self.assertIn("现在的对弈双方 黑方 游客，白方 AI（二级）", self.client.screen_text())
+        self.client.handle("start gomoku 9")
+        reply = self.client.handle("E5")
+        first, second = reply.split("\n")
+        self.assertEqual(first, "黑方落子 E5，轮到白方")
+        self.assertTrue(second.startswith("白方落子 "))
+        self.assertEqual(self.client.platform.view.move_count, 2)
+        self.assertIn("O 白方 AI（二级）", self.client.screen_text())
+
+    def test_ai_moves_first_when_it_has_black(self):
+        self.client.handle("ai 黑 1")
+        reply = self.client.handle("start othello 8")
+        self.assertTrue(reply.startswith("开始黑白棋，8 路棋盘，黑方先走\n黑方落子 "))
+        self.assertIs(self.client.platform.view.current, WHITE)
+
+    def test_two_ais_play_on_their_own(self):
+        out = []
+        lines = iter(["ai 黑 2", "ai 白 1", "start gomoku 9", "quit", "quit"])
+        client = ConsoleClient(platform=GamePlatform(rng=random.Random(4)), read=lambda prompt: next(lines),
+                               write=out.append, delay=0)
+        client.run()
+        self.assertTrue(client.platform.view.over)
+        self.assertGreater(len(out), client.platform.view.move_count)      # 每一步都显示了一次棋盘
+        self.assertIn("黑方获胜", out[-3])
+
+    def test_pause_and_continue(self):
+        self.client.handle("ai 黑 1")
+        self.client.handle("ai 白 1")
+        self.client.handle("start gomoku 9")             # 双方都是 AI 时，控制台不在 handle 里替 AI 下
+        self.assertTrue(self.client.autoplay)
+        self.client.paused = True
+        self.assertFalse(self.client.autoplay)
+        self.assertIn("continue", self.client.screen_text())
+        self.assertEqual(self.client.handle("continue"), "AI 接着往下走")
+        self.assertTrue(self.client.autoplay)
+        self.client.handle("continue")
+        self.assertTrue(self.client.last_failed)        # 没暂停时不需要继续
+        self.assertTrue(self.client.handle("undo").startswith("双方都是 AI"))
 
 
 if __name__ == "__main__":

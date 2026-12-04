@@ -1,6 +1,9 @@
 """控制台客户端。"""
 
-from .commands import COMMAND_NAMES, CommandParser, InputError
+import signal
+import time
+
+from .commands import COMMAND_NAMES, Command, CommandParser, InputError
 from .screen import ScreenDirector
 from .session import Session
 from .view import ConsoleScreenBuilder, pad, usage_line
@@ -11,10 +14,12 @@ PROMPT = "请输入指令> "
 class ConsoleClient(Session):
     """读入一行指令，交给会话执行，再把结果和局面显示出来"""
 
-    def __init__(self, platform=None, read=input, write=print):
+    def __init__(self, platform=None, read=input, write=print, delay=0.6, sleep=time.sleep):
         super().__init__(platform)
         self._read = read
         self._write = write
+        self._delay = delay             # 双方都是 AI 时每一步之间停多久，太快了看不清
+        self._sleep = sleep
         self._parser = CommandParser()
         self._director = ScreenDirector()
         self._builder = ConsoleScreenBuilder(self.platform.view, self)
@@ -26,6 +31,9 @@ class ConsoleClient(Session):
     def run(self):
         while self.running:
             self._write(self.screen_text())
+            if self.autoplay:
+                self._autoplay_step()
+                continue
             try:
                 line = self._read(PROMPT)
             except (EOFError, KeyboardInterrupt):
@@ -42,7 +50,38 @@ class ConsoleClient(Session):
             self.message = str(e)
             self.last_failed = True
             return self.message
-        return self.execute(command)
+        self.execute(command)
+        if not self.both_ai:
+            self._let_ai_reply()
+        return self.message
+
+    def _let_ai_reply(self):
+        # 真人走完，AI 马上接着走，两边的反馈一起显示，不用再按一次回车
+        replies = []
+        while self.platform.view.ai_to_move:
+            before = self.message
+            self.execute(Command("ai_move"))
+            replies.append(self.message)
+            if self.last_failed:
+                break
+            self.message = before
+        if replies:
+            self.message = "\n".join([self.message] + replies)
+
+    def _autoplay_step(self):
+        # 自动对弈时按 Ctrl+C 只是暂停，不退出；等这一步走完再停，不会停在半步上
+        stop = []
+        previous = signal.signal(signal.SIGINT, lambda *args: stop.append(True))
+        try:
+            self._sleep(self._delay)
+            if not stop:
+                self.execute(Command("ai_move"))
+        finally:
+            signal.signal(signal.SIGINT, previous)
+        if stop:
+            self.paused = True
+            self.message = "已暂停自动对弈。输入 continue 接着下，也可以保存、认输或者重新开始"
+            self.last_failed = False
 
     def screen_text(self):
         layout = (self.platform.view.started, self.show_hints)
@@ -61,7 +100,10 @@ class ConsoleClient(Session):
                   "不写大小时五子棋 15 路、围棋 19 路、黑白棋 8 路，黑白棋只能用双数的大小",
                   "黑白棋要夹住对方的子才能落子，棋盘上的 + 是现在可以下的位置，无处可下时自动弃权",
                   "坐标写成列字母加行号，列字母跳过 I，最下面一行是 1，例如 D4",
-                  "每方每局可以悔棋 {} 次，棋局结束后不能悔棋".format(self.platform.view.undo_limit)]
+                  "开局前可以用 ai 白 2 让白方由二级 AI 来下，ai 黑 1 让黑方由一级 AI 来下，guest 白 换回真人",
+                  "双方都是 AI 时会自己下完，按 Ctrl+C 暂停",
+                  "每方每局可以悔棋 {} 次，棋局结束后不能悔棋；".format(self.platform.view.undo_limit)
+                  + "和 AI 下时悔棋会把 AI 跟着下的那一手一起撤回"]
         return "\n".join(lines)
 
     def _do_quit(self):
