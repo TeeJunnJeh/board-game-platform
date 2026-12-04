@@ -36,6 +36,9 @@ COMMAND_NAMES = {
     "back": ("back", "b", "上一步"),
     "jump": ("jump", "跳到"),
     "stop": ("stop", "结束回放"),
+    "host": ("host", "建房"),
+    "join": ("join", "加入"),
+    "disconnect": ("disconnect", "断开"),
     "continue": ("continue", "继续"),
     "hint": ("hint", "提示"),
     "help": ("help", "帮助"),
@@ -51,6 +54,7 @@ COORD = re.compile(r"[A-Za-z]\d{1,2}")
 SIZE = re.compile(r"(\d+)(?:路|[x*×](\d+))?", re.IGNORECASE)     # 9、9路、9x9、9*9 都可以
 PATH_COMMANDS = ("save", "load", "replay")
 END_WORDS = ("end", "最后", "末尾")
+DEFAULT_PORT = 5678
 
 
 def _lookup(table):
@@ -175,6 +179,34 @@ class CommandParser:
         if not rest or " " in rest:
             raise InputError("请写上用户名，比如 register alice，密码接下来再输入")
         return Command(name, (rest,))
+
+    def _parse_host(self, name, rest):
+        # host、host 白、host 白 6000、host 6000 都可以，不写执哪一方就执黑
+        stone, port = BLACK, DEFAULT_PORT
+        for word in rest.split():
+            if word.isdigit():
+                port = self._port(word)
+            else:
+                stone = self._seat(word)
+        return Command(name, (stone, port))
+
+    def _parse_join(self, name, rest):
+        words = rest.split()
+        if not words or len(words) > 2:
+            raise InputError("请写上对方的地址，比如 join 192.168.1.5，同一台电脑上就是 join 127.0.0.1")
+        address, port = words[0], DEFAULT_PORT
+        if len(words) == 2:
+            port = self._port(words[1])
+        elif address.count(":") == 1:          # 也可以写成 地址:端口
+            address, text = address.split(":")
+            port = self._port(text)
+        return Command(name, (address, port))
+
+    @staticmethod
+    def _port(text):
+        if not text.isdigit() or not 1 <= int(text) <= 65535:
+            raise InputError("端口要写 1 到 65535 之间的整数，不写就用 {}".format(DEFAULT_PORT))
+        return int(text)
 
     def _seat(self, word):
         stone = self._seats.get(word.lower())

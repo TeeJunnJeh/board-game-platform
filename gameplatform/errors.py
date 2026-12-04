@@ -27,3 +27,7 @@ class StorageError(GameError):
 
 class AccountError(GameError):
     """注册或登录不成功，比如用户名已被占用、密码不对"""
+
+
+class NetworkError(GameError):
+    """联机时连不上、建不了房，或者联机时不能做的操作"""

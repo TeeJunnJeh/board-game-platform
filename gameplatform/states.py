@@ -39,6 +39,9 @@ class PlatformState(ABC):
     def ai_move(self, platform, choice):
         self._deny("让 AI 落子")
 
+    def remote_move(self, platform, text):
+        self._deny("照对方的走法落子")
+
     def change_seat(self, platform, stone, make_player):
         self._deny("换人")
 
@@ -108,6 +111,9 @@ class PlayingState(PlatformState):
 
     def ai_move(self, platform, choice):
         return platform._ai_move(choice)
+
+    def remote_move(self, platform, text):
+        return platform._remote_move(text)
 
     def _reason(self, action):
         if action in ("换人", "注册"):

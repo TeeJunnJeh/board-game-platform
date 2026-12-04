@@ -1,7 +1,9 @@
 import os
 import shutil
+import socket
 import struct
 import tempfile
+import threading
 import time
 import tkinter as tk
 import unittest
@@ -11,6 +13,7 @@ from unittest import mock
 
 from client import gui
 from client.commands import Command
+from client.session import Session
 from client.gui_view import ERROR, BoardPanel, HintPanel, HintReminder, StatusPanel
 from client.images import COLORS, stone_png
 from gameplatform.accounts import AccountStore
@@ -348,6 +351,45 @@ class GuiTest(unittest.TestCase):
         self.wait_for_ai()
         self.assertEqual(self.client.platform.view.move_count, 1)          # 旧的结果扔掉了
         self.assertIsNotNone(self.client._ai_job)                          # 按新局面重新约了一次
+
+    def test_online_through_the_dialog(self):
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        dialog = self.client.open_online()
+        dialog.stone.set(WHITE.code)
+        dialog.host_port.delete(0, "end")
+        dialog.host_port.insert(0, str(port))
+        dialog.host()
+        self.assertIn("等对方加入", self.client.message)
+        self.assertFalse(self.enabled(dialog.host_button))
+        self.assertFalse(self.enabled(self.controls.seat_boxes[BLACK]))
+        guest = Session()
+        joining = threading.Thread(target=guest.execute, args=(Command("join", ("127.0.0.1", port)),))
+        joining.start()
+        deadline = time.monotonic() + 10
+        while self.client.online is None and time.monotonic() < deadline:
+            self.root.update()
+            time.sleep(0.02)
+        joining.join()
+        self.assertEqual(self.client.message, "游客 加入了，你执白方，由你来开局")
+        self.assertEqual(self.controls.seat_boxes[BLACK].get(), "对手 游客")
+        self.start("五子棋", 9)
+        deadline = time.monotonic() + 5
+        while not guest.check_network() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        guest.execute(Command("move", ("E5",)))
+        deadline = time.monotonic() + 5
+        while self.client.platform.view.move_count < 1 and time.monotonic() < deadline:
+            self.root.update()
+            time.sleep(0.02)
+        self.assertEqual(self.client.message, "黑方落子 E5，轮到白方")
+        self.assertEqual(self.click("D4"), "白方落子 D4，轮到黑方")
+        dialog.leave()
+        self.assertEqual(self.client.message, "已经断开联机")
+        self.assertTrue(self.enabled(dialog.host_button))
+        guest.leave_network()
 
     def test_two_ais_can_be_paused(self):
         self.choose_seat(BLACK, "AI 一级")

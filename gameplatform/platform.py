@@ -31,6 +31,7 @@ class GamePlatform:
         self.history = MoveHistory(undo_limit)
         self.seats = {BLACK: Guest(), WHITE: Guest()}
         self._replay = None
+        self._listeners = []        # 想知道开局和每一步的观察者，联机时把本地的走法发给对方
         # 状态对象各建一次，切换阶段时只换引用
         self._idle, self._playing, self._over = IdleState(), PlayingState(), OverState()
         self._replaying = ReplayState()
@@ -121,6 +122,31 @@ class GamePlatform:
             raise CommandNotAllowedError("还没有人登录。登录以后保存的对局会记到自己的录像列表里")
         return "\n".join(lines)
 
+    def add_listener(self, listener):
+        """listener 要有 game_started(kind, size, options)、game_restarted()、move_made(move, label) 三个方法"""
+        self._listeners.append(listener)
+
+    def remove_listener(self, listener):
+        if listener in self._listeners:
+            self._listeners.remove(listener)
+
+    def seat_remote(self, stone, player):
+        """联机时把网络对手放到 stone 这一方。和换人一样，只能在开局前或一局结束后"""
+        return self._state.change_seat(self, stone, lambda: player)
+
+    def drop_remote(self, stone):
+        """联机断开以后，对方那一方换回游客。正在下的这一局可以由这台电脑上的人接着下完"""
+        if self.seats[stone].is_remote:
+            self.seats[stone] = Guest()
+
+    def remote_move(self, text):
+        """执行网络对手发来的一步，写法和存档里一样，比如 D4、pass 或 resign"""
+        game = self.game
+        # 认输不用等轮到自己，其他的只能在轮到网络对手时
+        if game is None or (not self.seats[game.current].is_remote and text != "resign"):
+            raise CommandNotAllowedError("现在不是轮到网络对手走")
+        return self._state.remote_move(self, text)
+
     def shown_player(self, stone):
         """界面上显示的某一方。回放时显示存档里记下的人，平时显示现在坐着的人"""
         if self._replay is not None:
@@ -156,22 +182,28 @@ class GamePlatform:
         self.history = MoveHistory(self._undo_limit)
         self._replay = None
         self._state = self._playing
+        for listener in list(self._listeners):
+            listener.game_started(kind, size, dict(options))
         return "开始{}，{} 路棋盘{}，黑方先走".format(game.title, game.size, self._rule_text(game))
 
     def _restart_game(self):
         self.game.reset()
         self.history.clear()
         self._state = self._playing
+        for listener in list(self._listeners):
+            listener.game_restarted()
         return "重新开始{}，{} 路棋盘{}，黑方先走".format(self.game.title, self.game.size, self._rule_text(self.game))
 
     def _place(self, row, col):
         memento = self.game.play(self.game.board.point(row, col))
         self.history.push(memento)
+        self._notify_move()
         return self._after_move(self._move_text(memento))
 
     def _pass(self):
         memento = self.game.pass_turn()
         self.history.push(memento)
+        self._notify_move()
         return self._after_move(self._move_text(memento))
 
     def _move_text(self, memento):
@@ -190,10 +222,11 @@ class GamePlatform:
         return text
 
     def _resign(self):
-        # 只有一方是真人时，认输的总是真人，不管现在轮到谁
-        humans = [s for s in (BLACK, WHITE) if not self.seats[s].is_ai]
+        # 只有一方由这台电脑上的人来下时（另一方是 AI 或网络对手），认输的总是这个人，不管现在轮到谁
+        humans = [s for s in (BLACK, WHITE) if not self.seats[s].automatic]
         loser = humans[0] if len(humans) == 1 else self.game.current
         self.history.push(self.game.resign(loser))
+        self._notify_move()
         return self._finish("棋局结束，{}".format(self.game.result))
 
     def _finish(self, text):
@@ -204,7 +237,7 @@ class GamePlatform:
 
     def _check_human_turn(self):
         player = self.seats[self.game.current]
-        if player.is_ai:
+        if player.automatic:
             raise CommandNotAllowedError("现在轮到{}，由{}来下，请稍等".format(self.game.current.name, player.name))
 
     def _after_move(self, text):
@@ -216,6 +249,26 @@ class GamePlatform:
         # 各棋类自己知道什么时候需要提醒，比如围棋再虚着一次就终局
         notice = self.game.notice()
         return "{}。{}".format(text, notice) if notice else text
+
+    def _remote_move(self, text):
+        game = self.game
+        if text == "resign":
+            remote = [s for s in (BLACK, WHITE) if self.seats[s].is_remote]
+            if not remote:
+                raise CommandNotAllowedError("现在没有联机")
+            self.history.push(game.resign(remote[0]))
+            self._notify_move()
+            return self._finish("棋局结束，{}".format(game.result))
+        if text == "pass":
+            return self._pass()
+        return self._place(*coords.parse(text, game.size))
+
+    def _notify_move(self):
+        memento = self.history.last()
+        move = memento.move
+        label = self.game.label(move.point) if move.point is not None else move.kind
+        for listener in list(self._listeners):
+            listener.move_made(move, label)
 
     def _ai_move(self, choice):
         game = self.game
@@ -251,6 +304,8 @@ class GamePlatform:
         return "{}现在是{}{}{}".format(stone.name, gap, player.name, "，" + record if record else "")
 
     def _undo(self):
+        if any(self.seats[s].is_remote for s in (BLACK, WHITE)):
+            raise UndoError("联机对局不能悔棋，悔棋要两边都同意")
         robots = [s for s in (BLACK, WHITE) if self.seats[s].is_ai]
         if len(robots) == 2:
             raise UndoError("双方都是 AI，不能悔棋")

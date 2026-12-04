@@ -7,9 +7,9 @@ from tkinter import filedialog, messagebox, ttk
 
 from gameplatform.board import MAX_SIZE, MIN_SIZE
 from gameplatform.coords import LETTERS
-from gameplatform.stone import BLACK, WHITE
+from gameplatform.stone import BLACK, WHITE, Stone
 
-from .commands import DEFAULT_SIZE, Command
+from .commands import DEFAULT_PORT, DEFAULT_SIZE, Command
 from .gui_view import BG, ERROR, FONT, GuiScreenBuilder
 from .images import StoneImages
 from .screen import ScreenDirector
@@ -21,6 +21,7 @@ SEAT_CHOICES = {"游客": None, "AI 一级": 1, "AI 二级": 2, "AI 三级": 3}
 AI_DELAY = 500      # AI 落子前停顿的毫秒数，让人先看清上一手
 REPLAY_DELAY = 800  # 自动播放时每一步之间的毫秒数
 POLL_DELAY = 50     # AI 在后台想的时候，隔这么久看一次想好了没有
+NETWORK_POLL = 100  # 联机时隔这么久看一次对方有没有发来消息
 
 
 class ControlBar:
@@ -75,7 +76,9 @@ class ControlBar:
         self.pause_button = ttk.Button(seats, command=client.toggle_pause)
         self.pause_button.pack(side="left", padx=(0, 6))
         self.records_button = ttk.Button(seats, text="录像…", command=client.open_records)
-        self.records_button.pack(side="left")
+        self.records_button.pack(side="left", padx=(0, 6))
+        self.online_button = ttk.Button(seats, text="联机…", command=client.open_online)
+        self.online_button.pack(side="left")
 
         self.buttons = {}
         for name, text, action in (("restart", "重新开始", lambda: client.send(Command("restart"))),
@@ -126,8 +129,10 @@ class ControlBar:
         for stone, box in self.seat_boxes.items():
             player = view.seat(stone)
             box.set(seat_choice(player))
-            _enable(box, "ai" in commands)
-            _enable(self.login_buttons[stone], "login" in commands)
+            # 联机或者等人加入时，两边坐的是谁已经定了
+            connected = bool(client.online or client.hosting)
+            _enable(box, "ai" in commands and not connected)
+            _enable(self.login_buttons[stone], "login" in commands and not connected)
         self.pause_button.configure(text="继续" if client.paused else "暂停")
         _enable(self.pause_button, client.both_ai and view.ai_to_move)
         _enable(self.records_button, "records" in commands and any(view.seat(s).has_account for s in (BLACK, WHITE)))
@@ -153,6 +158,96 @@ def seat_choice(player):
     if not player.is_ai:
         return player.name
     return next(text for text, level in SEAT_CHOICES.items() if level == player.level)
+
+
+class OnlineDialog:
+    """建房或者加入的小窗口。建了房以后窗口可以关掉，主窗口会接着等对方"""
+
+    def __init__(self, client):
+        self._client = client
+        top = self.window = tk.Toplevel(client.master)
+        top.title("联机对战")
+        top.configure(bg=BG, padx=16, pady=12)
+        top.resizable(False, False)
+        top.transient(client.master)
+        self.stone = tk.StringVar(value=BLACK.code)
+        # 输入框要建在所在的那一行里面，建在外面再塞进去会被这一行挡住
+        row = tk.Frame(top, bg=BG)
+        row.pack(side="top", anchor="w")
+        tk.Label(row, text="建房，我执", bg=BG, font=FONT).pack(side="left")
+        for stone in (BLACK, WHITE):
+            ttk.Radiobutton(row, text=stone.name, value=stone.code, variable=self.stone).pack(side="left", padx=(4, 0))
+        tk.Label(row, text="端口", bg=BG, font=FONT).pack(side="left", padx=(12, 4))
+        self.host_port = self._entry(row, str(DEFAULT_PORT), 7)
+        self.host_port.pack(side="left")
+        self.host_button = ttk.Button(row, text="建房", command=self.host)
+        self.host_button.pack(side="left", padx=(12, 0))
+        row = tk.Frame(top, bg=BG)
+        row.pack(side="top", anchor="w", pady=(8, 0))
+        tk.Label(row, text="加入，对方地址", bg=BG, font=FONT).pack(side="left")
+        self.address = self._entry(row, "127.0.0.1", 16)
+        self.address.pack(side="left", padx=(4, 0))
+        tk.Label(row, text="端口", bg=BG, font=FONT).pack(side="left", padx=(12, 4))
+        self.join_port = self._entry(row, str(DEFAULT_PORT), 7)
+        self.join_port.pack(side="left")
+        self.join_button = ttk.Button(row, text="加入", command=self.join)
+        self.join_button.pack(side="left", padx=(12, 0))
+        tk.Label(top, text="同一台电脑上开两个窗口时，加入的一方填 127.0.0.1。由建房的一方开局，联机时不能悔棋",
+                 bg=BG, font=FONT, wraplength=460, justify="left").pack(side="top", anchor="w", pady=(8, 0))
+        self.note = tk.Label(top, bg=BG, font=FONT, wraplength=460, justify="left")
+        self.note.pack(side="top", anchor="w", pady=(4, 0))
+        row = tk.Frame(top, bg=BG)
+        row.pack(side="top", pady=(8, 0))
+        self.leave_button = ttk.Button(row, text="断开", command=self.leave)
+        self.leave_button.pack(side="left", padx=4)
+        ttk.Button(row, text="关闭", command=self.close).pack(side="left", padx=4)
+        self.refresh()
+
+    @staticmethod
+    def _entry(parent, text, width):
+        entry = ttk.Entry(parent, font=FONT, width=width)
+        entry.insert(0, text)
+        return entry
+
+    def host(self):
+        port = self._port(self.host_port)
+        if port is not None:
+            self._send(Command("host", (Stone.from_code(self.stone.get()), port)))
+
+    def join(self):
+        port = self._port(self.join_port)
+        address = self.address.get().strip()
+        if not address:
+            self._show("请填写对方的地址", True)
+        elif port is not None:
+            self._send(Command("join", (address, port)))
+
+    def leave(self):
+        self._send(Command("disconnect"))
+
+    def _port(self, entry):
+        text = entry.get().strip()
+        if not text.isdigit() or not 1 <= int(text) <= 65535:
+            self._show("端口要填 1 到 65535 之间的整数", True)
+            return None
+        return int(text)
+
+    def _send(self, command):
+        message = self._client.send(command)
+        self._show(message, self._client.last_failed)
+        self.refresh()
+
+    def _show(self, text, failed=False):
+        self.note.configure(text=text, fg=ERROR if failed else "#202020")
+
+    def refresh(self):
+        connected = bool(self._client.online or self._client.hosting)
+        for button in (self.host_button, self.join_button):
+            _enable(button, not connected)
+        _enable(self.leave_button, connected)
+
+    def close(self):
+        self.window.destroy()
 
 
 class RecordsDialog:
@@ -275,6 +370,7 @@ class GuiClient(Session):
         self._thinking = None           # AI 在后台想的时候，记着开始想时的局面
         self.auto_replay = False
         self._replay_job = None
+        self._network_job = None
         self.controls = ControlBar(master, self)
         self.controls.widget.pack(side="top", fill="x", pady=(0, 10))
         self.screen = None
@@ -289,6 +385,9 @@ class GuiClient(Session):
 
     def open_login(self, stone):
         return LoginDialog(self, stone)
+
+    def open_online(self):
+        return OnlineDialog(self)
 
     def open_records(self):
         return RecordsDialog(self)
@@ -356,6 +455,18 @@ class GuiClient(Session):
         else:
             self.refresh()
 
+    def network_tick(self):
+        """联机时由定时器调用，看看对方有没有加入、有没有发来新的一步"""
+        self._network_job = None
+        if self.check_network():
+            self.refresh()
+        else:
+            self._schedule_network()
+
+    def _schedule_network(self):
+        if self._network_job is None and (self.online or self.hosting):
+            self._network_job = self.master.after(NETWORK_POLL, self.network_tick)
+
     def _ai_may_move(self):
         return self.platform.view.ai_to_move and not (self.both_ai and self.paused)
 
@@ -409,6 +520,7 @@ class GuiClient(Session):
             "和 AI 下时悔棋会把 AI 跟着下的那一手一起撤回；双方都是 AI 时会自己下完，可以点“暂停”。",
             "“保存”和“读取”会打开文件对话框，存档和控制台版通用。存档里记下了每一步和双方是谁。",
             "“回放…”从开局开始一步一步看存档，“录像…”列出登录玩家保存过的对局。",
+            "“联机…”可以建房或者加入别人的房间，在同一台电脑上开两个窗口也行（加入时填 127.0.0.1）。",
             "",
             "五子棋不设禁手，连成五子或更多就赢，棋盘下满算平局。",
             "围棋终局时不判断死子，棋盘上的子都算活棋，死子要在终局前提掉。",
@@ -421,7 +533,8 @@ class GuiClient(Session):
                                                     icon="warning"):
             self._tell("已取消退出，可以先点“保存”把这局存下来")
             return False
-        for job in (self._ai_job, self._replay_job):
+        self.leave_network()
+        for job in (self._ai_job, self._replay_job, self._network_job):
             if job is not None:
                 self.master.after_cancel(job)
         self.master.destroy()
@@ -446,6 +559,7 @@ class GuiClient(Session):
         self.screen.refresh()
         self.controls.refresh()
         self._schedule_ai()
+        self._schedule_network()
 
 
 def run():

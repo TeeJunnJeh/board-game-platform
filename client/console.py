@@ -29,20 +29,51 @@ class ConsoleClient(Session):
         self._layout = None
         self.running = True
         self._warned_at = None          # 提醒没保存时的改动次数，之后没有新改动，再输入 quit 就退出
+        self._network_paused = False    # 等对方时按了 Ctrl+C，先让用户输一条指令
 
     def run(self):
+        show = True
         while self.running:
-            self._write(self.screen_text())
+            if show:
+                self._write(self.screen_text())
+            show = True
             if self.autoplay:
                 self._autoplay_step()
+                continue
+            if self.waiting_network and not self._network_paused:
+                show = self._network_step()         # 等对方时没有新消息就不重画，免得刷屏
                 continue
             try:
                 line = self._read(PROMPT)
             except (EOFError, KeyboardInterrupt):
+                self.leave_network()
                 self._write("\n输入结束，已退出平台")
                 return
             self.handle(line)
+            self._network_paused = False
         self._write(self.message)
+
+    def _network_step(self):
+        """等对方最多半秒，有消息就处理。等的时候按 Ctrl+C 可以先输一条指令，输完接着等。返回有没有新情况"""
+        stop = []
+        previous = signal.signal(signal.SIGINT, lambda *args: stop.append(True))
+        try:
+            replies = []
+            for _ in range(5):
+                replies = self.check_network()
+                if replies or stop:
+                    break
+                self._sleep(0.1)
+        finally:
+            signal.signal(signal.SIGINT, previous)
+        if stop:
+            self._network_paused = True
+            self.message = "先不等了，可以输入一条指令，比如 save 保存、disconnect 断开联机，输完接着等对方"
+            self.last_failed = False
+            return True
+        if replies and not self.both_ai:
+            self._let_ai_reply()            # 这边是 AI 在和网络对手下时，对方走完 AI 接着走
+        return bool(replies)
 
     def handle(self, line):
         """解析并执行一行指令，返回给用户的反馈。写法不对时不抛出，而是把原因作为反馈"""
@@ -125,6 +156,9 @@ class ConsoleClient(Session):
                   "双方都是 AI 时会自己下完，按 Ctrl+C 暂停",
                   "replay 文件名 从开局开始回放存档，直接按回车或 next 看下一步，back 退一步，jump 10 跳到第 10 步，",
                   "jump end 跳到最后，stop 结束回放；records 列出登录玩家保存过的录像",
+                  "联机对战，一方 host 白 建房（执白，不写就执黑，后面可以加端口，默认 5678），",
+                  "另一方 join 对方地址（同一台电脑上是 join 127.0.0.1）。由建房的一方开局，联机时不能悔棋，",
+                  "等对方时按 Ctrl+C 可以先输一条指令，disconnect 断开联机或者取消建房",
                   "每方每局可以悔棋 {} 次，棋局结束后不能悔棋；".format(self.platform.view.undo_limit)
                   + "和 AI 下时悔棋会把 AI 跟着下的那一手一起撤回"]
         return "\n".join(lines)
@@ -133,5 +167,6 @@ class ConsoleClient(Session):
         if self.unsaved and self._warned_at != self.changes:
             self._warned_at = self.changes
             return "这局棋还没有保存。再输入一次 quit 就直接退出，想留下这局可以先用 save 保存"
+        self.leave_network()
         self.running = False
         return "已退出平台，再见"

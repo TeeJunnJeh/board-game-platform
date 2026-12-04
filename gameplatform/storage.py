@@ -20,7 +20,7 @@ FORMAT = "board-game-platform"
 VERSION = 2
 READABLE = (1, 2)               # 第 1 版是第一阶段的存档，没有记双方是谁，照样能读
 MAX_SAVE_BYTES = 1 << 20        # 一局 19 路围棋的存档也只有十几 KB，超过 1 MB 的肯定不是存档
-PLAYER_TYPES = {"guest": (), "user": (("name", str),), "ai": (("level", int),)}      # 每种还要有哪些字段
+PLAYER_TYPES = {"guest": (), "user": (("name", str),), "ai": (("level", int),), "remote": (("name", str),)}
 
 
 @dataclass(frozen=True)

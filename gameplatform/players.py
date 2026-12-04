@@ -13,7 +13,13 @@ from .errors import GameError
 
 class Player(ABC):
     is_ai = False
+    is_remote = False       # 网络那一头的人，走法由对方的电脑发过来
     has_account = False     # 登录了账号，才有战绩和录像列表
+
+    @property
+    def automatic(self):
+        """走法不来自这台电脑的界面（AI 自己算，网络对手由对方发来），轮到它时本地的人不能替它下"""
+        return self.is_ai or self.is_remote
 
     @property
     @abstractmethod
@@ -94,6 +100,21 @@ class Member(Player):
         return {"type": "user", "name": self._name}
 
 
+class RemotePlayer(Player):
+    """联机时网络那一头的对手。走法由对方的电脑发过来，这边不用算，也不记战绩"""
+    is_remote = True
+
+    def __init__(self, peer_name):
+        self.peer_name = peer_name
+
+    @property
+    def name(self):
+        return "对手 {}".format(self.peer_name)
+
+    def to_dict(self):
+        return {"type": "remote", "name": self.peer_name}
+
+
 class Recorded(Player):
     """存档里记下的一方，回放时只用来显示，不会下棋也不记战绩"""
 
@@ -118,6 +139,8 @@ def recorded_player(info):
         return Recorded(info, info["name"])
     if info["type"] == "ai":
         return Recorded(info, "AI（{}）".format(level_name(info["level"])), is_ai=True)
+    if info["type"] == "remote":
+        return Recorded(info, "对手 {}".format(info["name"]))
     return Recorded(info, "游客")
 
 

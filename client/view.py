@@ -41,6 +41,10 @@ USAGE = {
     "back": ("back", "上一步"),
     "jump": ("jump 步数", "跳到某一步"),
     "stop": ("stop", "结束回放"),
+    "online": ("host、join", "联机对战"),
+    "host": ("host 黑 [端口]", "建房联机"),
+    "join": ("join 地址", "加入联机"),
+    "disconnect": ("disconnect", "断开联机"),
     "continue": ("continue", "继续对弈"),
     "hint": ("hint", "隐藏提示"),
     "help": ("help", "全部指令"),
@@ -49,6 +53,8 @@ USAGE = {
 SYNTAX_WIDTH = 19
 LEGAL = "+"         # 黑白棋里能下的空位
 SEAT_COMMANDS = ("ai", "guest", "login", "register", "records")     # 提示里合成一行，详细的看 help
+GROUPS = {name: "seats" for name in SEAT_COMMANDS}
+GROUPS.update(host="online", join="online")
 
 
 def display_width(text):
@@ -235,7 +241,7 @@ class HintPanel(Component):
         lines = ["", "现在可以用的指令（{}）".format(self._view.state_name)]
         shown = []
         for name in self._view.commands + self._client.extra_commands() + ALWAYS:
-            name = "seats" if name in SEAT_COMMANDS else name
+            name = GROUPS.get(name, name)
             if name not in shown:
                 shown.append(name)
         lines += ["  " + usage_line(name) for name in shown]
