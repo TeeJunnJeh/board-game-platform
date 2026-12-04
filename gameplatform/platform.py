@@ -4,10 +4,11 @@ import os
 import random
 
 from . import ai, coords
-from .errors import CommandNotAllowedError, GameError, SettingError, StorageError, UndoError
+from .accounts import AccountStore
+from .errors import AccountError, CommandNotAllowedError, GameError, SettingError, StorageError, UndoError
 from .games.factory import GameFactory
 from .history import DEFAULT_UNDO_LIMIT, MoveHistory
-from .players import AIPlayer, Guest
+from .players import AIPlayer, Guest, Member
 from .record import PASS
 from .states import IdleState, OverState, PlayingState
 from .stone import BLACK, WHITE, Stone
@@ -19,9 +20,10 @@ class GamePlatform:
     每个操作先交给当前阶段的状态对象，由它决定能不能做；能做的再回到这里执行。
     成功时返回一句给用户看的反馈，失败时抛出 GameError，消息同样可以直接显示"""
 
-    def __init__(self, factory=None, storage=None, undo_limit=DEFAULT_UNDO_LIMIT, rng=None):
+    def __init__(self, factory=None, storage=None, undo_limit=DEFAULT_UNDO_LIMIT, rng=None, accounts=None):
         self._factory = factory or GameFactory.standard()
         self._storage = storage or GameStorage()
+        self._accounts = accounts or AccountStore()
         self._undo_limit = undo_limit
         self._rng = rng or random.Random()      # AI 用的随机数，测试时可以传固定种子
         self.game = None
@@ -64,7 +66,14 @@ class GamePlatform:
         return self._state.change_seat(self, stone, lambda: self._new_ai(level))
 
     def set_guest(self, stone):
+        """换回没登录的真人，登录的用户也是这样退出登录"""
         return self._state.change_seat(self, stone, Guest)
+
+    def login(self, stone, name, password):
+        return self._state.change_seat(self, stone, lambda: self._member(stone, name, password))
+
+    def register(self, name, password):
+        return self._state.register(self, name, password)
 
     def kinds(self):
         return self._factory.kinds()
@@ -126,8 +135,13 @@ class GamePlatform:
         humans = [s for s in (BLACK, WHITE) if not self.seats[s].is_ai]
         loser = humans[0] if len(humans) == 1 else self.game.current
         self.history.push(self.game.resign(loser))
+        return self._finish("棋局结束，{}".format(self.game.result))
+
+    def _finish(self, text):
+        """一局刚下完，进入结束阶段，告诉双方结果，登录的玩家借此更新战绩"""
         self._state = self._over
-        return "棋局结束，{}".format(self.game.result)
+        notes = [self.seats[s].game_finished(self.game.winner is s) for s in (BLACK, WHITE)]
+        return "。".join([text] + [n for n in notes if n])
 
     def _check_human_turn(self):
         player = self.seats[self.game.current]
@@ -136,8 +150,7 @@ class GamePlatform:
 
     def _after_move(self, text):
         if self.game.over:
-            self._state = self._over
-            return "{}。棋局结束，{}".format(text, self.game.result)
+            return self._finish("{}。棋局结束，{}".format(text, self.game.result))
         return self._with_notice("{}，轮到{}".format(text, self.game.current.name))
 
     def _with_notice(self, text):
@@ -159,10 +172,22 @@ class GamePlatform:
             raise SettingError("AI 的级别可以选 {}".format("、".join(map(str, ai.all_levels()))))
         return AIPlayer(level, self._rng)
 
+    def _member(self, stone, name, password):
+        other = self.seats[stone.opponent]
+        if not other.is_ai and other.name == name:
+            raise AccountError("{} 已经在{}登录了，同一个账号不能自己和自己下".format(name, stone.opponent.name))
+        self._accounts.check(name, password)
+        return Member(self._accounts, name)
+
+    def _register(self, name, password):
+        self._accounts.register(name, password)
+        return "已注册账号 {}，现在可以登录了".format(name)
+
     def _change_seat(self, stone, make_player):
         player = self.seats[stone] = make_player()
         gap = " " if player.name[:1].isascii() else ""      # 中文和英文之间空一格
-        return "{}现在是{}{}".format(stone.name, gap, player.name)
+        record = player.record_text()
+        return "{}现在是{}{}{}".format(stone.name, gap, player.name, "，" + record if record else "")
 
     def _undo(self):
         robots = [s for s in (BLACK, WHITE) if self.seats[s].is_ai]

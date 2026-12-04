@@ -27,7 +27,9 @@ COMMAND_NAMES = {
     "save": ("save", "保存"),
     "load": ("load", "读取", "读档"),
     "ai": ("ai", "电脑"),
-    "guest": ("guest", "游客", "真人"),
+    "guest": ("guest", "游客", "真人", "logout", "退出登录"),
+    "login": ("login", "登录"),
+    "register": ("register", "注册"),
     "continue": ("continue", "继续"),
     "hint": ("hint", "提示"),
     "help": ("help", "帮助"),
@@ -145,6 +147,18 @@ class CommandParser:
         if not rest or " " in rest:
             raise InputError("请写上哪一方，比如 guest 白 让白方换回真人来下")
         return Command(name, (self._seat(rest),))
+
+    def _parse_login(self, name, rest):
+        # 密码不写在指令里，免得留在屏幕上，由界面另外问
+        words = rest.split()
+        if len(words) != 2:
+            raise InputError("请写上哪一方和用户名，比如 login 黑 alice，密码接下来再输入")
+        return Command(name, (self._seat(words[0]), words[1]))
+
+    def _parse_register(self, name, rest):
+        if not rest or " " in rest:
+            raise InputError("请写上用户名，比如 register alice，密码接下来再输入")
+        return Command(name, (rest,))
 
     def _seat(self, word):
         stone = self._seats.get(word.lower())

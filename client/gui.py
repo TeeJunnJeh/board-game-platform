@@ -9,14 +9,14 @@ from gameplatform.coords import LETTERS
 from gameplatform.stone import BLACK, WHITE
 
 from .commands import DEFAULT_SIZE, Command
-from .gui_view import BG, FONT, GuiScreenBuilder
+from .gui_view import BG, ERROR, FONT, GuiScreenBuilder
 from .images import StoneImages
 from .screen import ScreenDirector
 from .session import Session
 
 RULES = {"数子法": "area", "数目法": "territory"}
 SAVE_TYPES = [("棋局存档", "*.sav"), ("所有文件", "*.*")]
-SEAT_CHOICES = {"真人": None, "AI 一级": 1, "AI 二级": 2}
+SEAT_CHOICES = {"游客": None, "AI 一级": 1, "AI 二级": 2}
 AI_DELAY = 500      # AI 落子前停顿的毫秒数，让人先看清上一手
 
 
@@ -48,12 +48,15 @@ class ControlBar:
         seats = tk.Frame(self.widget, bg=BG)
         seats.pack(side="top", anchor="w", pady=(6, 0))
         self.seat_boxes = {}
+        self.login_buttons = {}
         for stone in (BLACK, WHITE):
             tk.Label(seats, text=stone.name, bg=BG, font=FONT).pack(side="left", padx=(0, 4))
-            box = ttk.Combobox(seats, values=list(SEAT_CHOICES), state="readonly", width=8, font=FONT)
+            box = ttk.Combobox(seats, values=list(SEAT_CHOICES), state="readonly", width=10, font=FONT)
             box.bind("<<ComboboxSelected>>", lambda event, s=stone: self._seat_changed(s))
-            box.pack(side="left", padx=(0, 14))
+            box.pack(side="left", padx=(0, 4))
             self.seat_boxes[stone] = box
+            self.login_buttons[stone] = ttk.Button(seats, text="登录…", command=lambda s=stone: client.open_login(s))
+            self.login_buttons[stone].pack(side="left", padx=(0, 14))
         self.pause_button = ttk.Button(seats, command=client.toggle_pause)
         self.pause_button.pack(side="left")
 
@@ -106,6 +109,7 @@ class ControlBar:
             player = view.player(stone)
             box.set(seat_choice(player))
             _enable(box, "ai" in commands)
+            _enable(self.login_buttons[stone], "login" in commands)
         self.pause_button.configure(text="继续" if client.paused else "暂停")
         _enable(self.pause_button, client.both_ai and view.ai_to_move)
         self.hint_button.configure(text="隐藏提示" if client.show_hints else "显示提示")
@@ -116,9 +120,67 @@ def _enable(widget, on):
 
 
 def seat_choice(player):
+    """下拉框里显示的文字，登录的用户显示用户名"""
     if not player.is_ai:
-        return "真人"
+        return player.name
     return next(text for text, level in SEAT_CHOICES.items() if level == player.level)
+
+
+class LoginDialog:
+    """某一方登录或注册的小窗口，密码框不显示输入的字。出错时窗口不关，把原因写在下面"""
+
+    def __init__(self, client, stone):
+        self._client = client
+        self._stone = stone
+        top = self.window = tk.Toplevel(client.master)
+        top.title("{}登录".format(stone.name))
+        top.configure(bg=BG, padx=16, pady=12)
+        top.resizable(False, False)
+        top.transient(client.master)
+        self.name = ttk.Entry(top, font=FONT, width=20)
+        self.password = ttk.Entry(top, font=FONT, width=20, show="*")
+        self.again = ttk.Entry(top, font=FONT, width=20, show="*")
+        for row, (text, entry) in enumerate((("用户名", self.name), ("密码", self.password),
+                                             ("确认密码（注册时填）", self.again))):
+            tk.Label(top, text=text, bg=BG, font=FONT).grid(row=row, column=0, sticky="w", pady=3, padx=(0, 8))
+            entry.grid(row=row, column=1, pady=3)
+        self.note = tk.Label(top, bg=BG, fg=ERROR, font=FONT, wraplength=360, justify="left")
+        self.note.grid(row=3, column=0, columnspan=2, sticky="w")
+        buttons = tk.Frame(top, bg=BG)
+        buttons.grid(row=4, column=0, columnspan=2, pady=(8, 0))
+        for text, action in (("登录", self.login), ("注册并登录", self.register), ("取消", self.close)):
+            ttk.Button(buttons, text=text, command=action).pack(side="left", padx=4)
+        top.bind("<Return>", lambda event: self.login())
+        top.bind("<Escape>", lambda event: self.close())
+        self.name.focus_set()
+
+    def login(self):
+        name, password = self.name.get().strip(), self.password.get()
+        if not name or not password:
+            return self._fail("请填写用户名和密码")
+        self._client.send(Command("login", (self._stone, name, password)))
+        if self._client.last_failed:
+            return self._fail(self._client.message)
+        self.close()
+        return self._client.message
+
+    def register(self):
+        name, password = self.name.get().strip(), self.password.get()
+        if not name or not password:
+            return self._fail("请填写用户名和密码，再在确认密码里输一遍")
+        if self.again.get() != password:
+            return self._fail("两次输入的密码不一样")
+        self._client.send(Command("register", (name, password)))
+        if self._client.last_failed:
+            return self._fail(self._client.message)
+        return self.login()
+
+    def _fail(self, text):
+        self.note.configure(text=text)
+        return text
+
+    def close(self):
+        self.window.destroy()
 
 
 class GuiClient(Session):
@@ -135,7 +197,8 @@ class GuiClient(Session):
         ttk.Style(master).configure(".", font=FONT)
         # 屏幕缩放比例不同时按比例放大，棋盘太高放不下时缩小
         scale = master.winfo_fpixels("1i") / 96
-        board = min(round(560 * scale), master.winfo_screenheight() - round(260 * scale))
+        # 棋盘以外的部分（标题栏、三行按钮、消息、任务栏）大约占 330 点高
+        board = min(round(560 * scale), master.winfo_screenheight() - round(330 * scale))
         self._director = ScreenDirector()
         self._builder = GuiScreenBuilder(master, self, StoneImages(master), self.click, self.missed, board,
                                          round(290 * scale))
@@ -152,6 +215,9 @@ class GuiClient(Session):
         self.execute(command)
         self.refresh()
         return self.message
+
+    def open_login(self, stone):
+        return LoginDialog(self, stone)
 
     def toggle_pause(self):
         if self.paused:
@@ -207,8 +273,9 @@ class GuiClient(Session):
             "五子棋和围棋点交叉点落子，黑白棋点格子落子，红点标出的是最后一手。",
             "虚着只有围棋可以用，双方连续虚着就终局计分。",
             "每方每局可以悔棋 {} 次，棋局结束后不能悔棋。".format(self.platform.view.undo_limit),
-            "开局前在“黑方”“白方”下拉框里选真人或 AI。和 AI 下时悔棋会把 AI 跟着下的那一手一起撤回；",
-            "双方都是 AI 时会自己下完，可以点“暂停”。",
+            "开局前在“黑方”“白方”下拉框里选游客或 AI，点“登录…”可以登录或注册账号。",
+            "登录的玩家显示用户名和战绩，一局结束后更新战绩；下拉框里选“游客”就退出登录。",
+            "和 AI 下时悔棋会把 AI 跟着下的那一手一起撤回；双方都是 AI 时会自己下完，可以点“暂停”。",
             "“保存”和“读取”会打开文件对话框，存档和控制台版通用。",
             "",
             "五子棋不设禁手，连成五子或更多就赢，棋盘下满算平局。",

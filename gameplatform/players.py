@@ -8,6 +8,7 @@ import random
 from abc import ABC, abstractmethod
 
 from .ai import level_name, make_strategy
+from .errors import GameError
 
 
 class Player(ABC):
@@ -26,6 +27,14 @@ class Player(ABC):
         """轮到这一方时调用。返回要下的位置，要虚着时返回 PASS；真人要等界面上的操作，返回 None"""
         return None
 
+    def game_finished(self, won):
+        """一局下完时调用，要记战绩的在这里记。返回要告诉用户的话，没有就是空字符串"""
+        return ""
+
+    def replay_saved(self, path):
+        """这一方参加的对局存到了 path，要和账号关联的在这里记。返回要告诉用户的话"""
+        return ""
+
     @abstractmethod
     def to_dict(self):
         """存档时记下这一方是谁"""
@@ -38,6 +47,39 @@ class Guest(Player):
 
     def to_dict(self):
         return {"type": "guest"}
+
+
+class Member(Player):
+    """登录了的用户。战绩登录时从账号文件读一次，之后由自己更新，显示时不用再读文件"""
+
+    def __init__(self, store, name):
+        self._store = store
+        self._name = name
+        self.games, self.wins = store.stats(name)
+
+    @property
+    def name(self):
+        return self._name
+
+    def record_text(self):
+        return "{} 战 {} 胜".format(self.games, self.wins)
+
+    def game_finished(self, won):
+        try:
+            self.games, self.wins = self._store.record_result(self._name, won)
+        except GameError as e:
+            return "{} 的战绩没能保存，{}".format(self._name, e)
+        return "{} 的战绩更新为 {}".format(self._name, self.record_text())
+
+    def replay_saved(self, path):
+        try:
+            self._store.add_replay(self._name, path)
+        except GameError as e:
+            return "没能记到 {} 的录像列表里，{}".format(self._name, e)
+        return "已记到 {} 的录像列表里".format(self._name)
+
+    def to_dict(self):
+        return {"type": "user", "name": self._name}
 
 
 class AIPlayer(Player):

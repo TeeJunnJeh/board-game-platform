@@ -23,3 +23,7 @@ class CommandNotAllowedError(GameError):
 
 class StorageError(GameError):
     """保存失败，或者读取的存档不合法"""
+
+
+class AccountError(GameError):
+    """注册或登录不成功，比如用户名已被占用、密码不对"""

@@ -42,6 +42,9 @@ class PlatformState(ABC):
     def change_seat(self, platform, stone, make_player):
         self._deny("换人")
 
+    def register(self, platform, name, password):
+        self._deny("注册")
+
     def _deny(self, action):
         raise CommandNotAllowedError(self._reason(action))
 
@@ -52,13 +55,16 @@ class PlatformState(ABC):
 
 class IdleState(PlatformState):
     name = "未开始"
-    commands = ("start", "load", "ai", "guest")
+    commands = ("start", "load", "ai", "guest", "login", "register")
 
     def start(self, platform, kind, size, options):
         return platform._start_game(kind, size, options)
 
     def change_seat(self, platform, stone, make_player):
         return platform._change_seat(stone, make_player)
+
+    def register(self, platform, name, password):
+        return platform._register(name, password)
 
     def _reason(self, action):
         return "还没有开始游戏，不能{}。请先用 start 开始一局，或者用 load 读取存档".format(action)
@@ -92,20 +98,23 @@ class PlayingState(PlatformState):
         return platform._ai_move()
 
     def _reason(self, action):
-        if action == "换人":
-            return "对局正在进行，不能换人。要换人请等这局结束，或者先认输"
+        if action in ("换人", "注册"):
+            return "对局正在进行，不能{}。请等这局结束，或者先认输".format(action)
         return "对局正在进行，不能{}。想换一局可以用 restart 重新开始，或者先认输".format(action)
 
 
 class OverState(PlatformState):
     name = "已结束"
-    commands = ("start", "restart", "save", "load", "ai", "guest")
+    commands = ("start", "restart", "save", "load", "ai", "guest", "login", "register")
 
     def start(self, platform, kind, size, options):
         return platform._start_game(kind, size, options)
 
     def change_seat(self, platform, stone, make_player):
         return platform._change_seat(stone, make_player)
+
+    def register(self, platform, name, password):
+        return platform._register(name, password)
 
     def restart(self, platform):
         return platform._restart_game()

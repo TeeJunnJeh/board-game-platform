@@ -92,6 +92,12 @@ class Session:
     def _do_guest(self, stone):
         return self.platform.set_guest(stone)
 
+    def _do_login(self, stone, name, password):
+        return self.platform.login(stone, name, password)
+
+    def _do_register(self, name, password):
+        return self.platform.register(name, password)
+
     def _do_ai_move(self):
         return self.platform.ai_move()
 

@@ -1,5 +1,6 @@
 """控制台客户端。"""
 
+import getpass
 import signal
 import time
 
@@ -14,10 +15,11 @@ PROMPT = "请输入指令> "
 class ConsoleClient(Session):
     """读入一行指令，交给会话执行，再把结果和局面显示出来"""
 
-    def __init__(self, platform=None, read=input, write=print, delay=0.6, sleep=time.sleep):
+    def __init__(self, platform=None, read=input, write=print, delay=0.6, sleep=time.sleep, read_secret=getpass.getpass):
         super().__init__(platform)
         self._read = read
         self._write = write
+        self._read_secret = read_secret     # 输入密码时屏幕上不显示
         self._delay = delay             # 双方都是 AI 时每一步之间停多久，太快了看不清
         self._sleep = sleep
         self._parser = CommandParser()
@@ -46,6 +48,8 @@ class ConsoleClient(Session):
         """解析并执行一行指令，返回给用户的反馈。写法不对时不抛出，而是把原因作为反馈"""
         try:
             command = self._parser.parse(line)
+            if command.name in ("login", "register"):
+                command = Command(command.name, command.args + (self._ask_password(command),))
         except InputError as e:
             self.message = str(e)
             self.last_failed = True
@@ -54,6 +58,18 @@ class ConsoleClient(Session):
         if not self.both_ai:
             self._let_ai_reply()
         return self.message
+
+    def _ask_password(self, command):
+        try:
+            password = self._read_secret("请输入密码（输入时不显示）> ")
+            if command.name == "register" and password:
+                if self._read_secret("请再输入一遍密码> ") != password:
+                    raise InputError("两次输入的密码不一样，没有注册")
+        except (EOFError, KeyboardInterrupt):
+            password = ""
+        if not password:
+            raise InputError("没有输入密码，已取消")
+        return password
 
     def _let_ai_reply(self):
         # 真人走完，AI 马上接着走，两边的反馈一起显示，不用再按一次回车
@@ -100,7 +116,9 @@ class ConsoleClient(Session):
                   "不写大小时五子棋 15 路、围棋 19 路、黑白棋 8 路，黑白棋只能用双数的大小",
                   "黑白棋要夹住对方的子才能落子，棋盘上的 + 是现在可以下的位置，无处可下时自动弃权",
                   "坐标写成列字母加行号，列字母跳过 I，最下面一行是 1，例如 D4",
-                  "开局前可以用 ai 白 2 让白方由二级 AI 来下，ai 黑 1 让黑方由一级 AI 来下，guest 白 换回真人",
+                  "开局前可以用 ai 白 2 让白方由二级 AI 来下，ai 黑 1 让黑方由一级 AI 来下，guest 白 换回游客",
+                  "register alice 注册账号，login 黑 alice 让黑方登录，密码接下来单独输入，屏幕上不显示；",
+                  "登录的玩家显示用户名和战绩，一局结束后更新战绩，guest 黑 退出登录",
                   "双方都是 AI 时会自己下完，按 Ctrl+C 暂停",
                   "每方每局可以悔棋 {} 次，棋局结束后不能悔棋；".format(self.platform.view.undo_limit)
                   + "和 AI 下时悔棋会把 AI 跟着下的那一手一起撤回"]

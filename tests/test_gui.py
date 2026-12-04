@@ -11,6 +11,8 @@ from unittest import mock
 from client import gui
 from client.gui_view import ERROR, BoardPanel, HintPanel, HintReminder, StatusPanel
 from client.images import COLORS, stone_png
+from gameplatform.accounts import AccountStore
+from gameplatform.platform import GamePlatform
 from gameplatform.stone import BLACK, WHITE
 
 
@@ -310,8 +312,38 @@ class GuiTest(unittest.TestCase):
             self.client.ai_step()
         self.assertTrue(self.client.platform.view.over)
         self.assertFalse(self.enabled(self.controls.pause_button))
-        self.choose_seat(BLACK, "真人")
-        self.assertEqual(self.controls.seat_boxes[BLACK].get(), "真人")
+        self.choose_seat(BLACK, "游客")
+        self.assertEqual(self.controls.seat_boxes[BLACK].get(), "游客")
+
+    def test_login_dialog(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        store = AccountStore(os.path.join(folder, "accounts.json"))
+        store.register("alice", "1234")
+        client = gui.GuiClient(tk.Toplevel(self.root), platform=GamePlatform(accounts=store))
+        dialog = client.open_login(BLACK)
+        dialog.name.insert(0, "alice")
+        dialog.password.insert(0, "12345")
+        self.assertEqual(dialog.login(), "用户名或密码不对")
+        self.assertTrue(dialog.window.winfo_exists())               # 输错了窗口不关
+        self.assertEqual(dialog.note.cget("text"), "用户名或密码不对")
+        dialog.password.delete(0, "end")
+        dialog.password.insert(0, "1234")
+        self.assertEqual(dialog.login(), "黑方现在是 alice，0 战 0 胜")
+        self.assertFalse(dialog.window.winfo_exists())
+        self.assertEqual(client.controls.seat_boxes[BLACK].get(), "alice")
+        dialog = client.open_login(WHITE)
+        dialog.name.insert(0, "bob")
+        dialog.password.insert(0, "abcd")
+        dialog.again.insert(0, "abce")
+        self.assertEqual(dialog.register(), "两次输入的密码不一样")
+        dialog.again.delete(0, "end")
+        dialog.again.insert(0, "abcd")
+        self.assertEqual(dialog.register(), "白方现在是 bob，0 战 0 胜")
+        store.check("bob", "abcd")
+        client.controls.start_button.invoke()
+        self.assertIn("白方 bob（0 战 0 胜）", find(client.screen, StatusPanel)._body.cget("text"))
+        self.assertFalse(self.enabled(client.controls.login_buttons[BLACK]))      # 对局中不能换人
 
     def test_quit_asks_only_when_something_would_be_lost(self):
         with mock.patch.object(gui.messagebox, "askyesno") as ask:
