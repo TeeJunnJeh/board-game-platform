@@ -240,6 +240,38 @@ class GuiTest(unittest.TestCase):
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
+    def test_othello_is_played_in_cells(self):
+        self.start("黑白棋", 8)
+        self.assertEqual(self.controls.size.cget("values"), ("8", "10", "12", "14", "16", "18"))
+        board = self.board()
+        self.assertTrue(board.on_cells)
+        self.assertEqual(len(board.widget.find_withtag("legal")), 4)
+        # 格子里任何位置都算点中这一格，点到棋盘外才提示
+        x, y = board.center(5, 4)
+        cell = board.center(5, 5)[0] - x
+        self.assertEqual(board.point_at(x + cell * 0.45, y - cell * 0.45), (5, 4))
+        self.assertEqual(self.click("E3", dx=cell * 0.4), "黑方落子 E3，翻转白方 1 子，轮到白方")
+        self.assertEqual(board.widget.itemcget(board._items[4][4], "image"),
+                         str(self.client._builder._images.get(BLACK, board.diameter)))     # E4 翻成黑子
+        self.assertEqual(len(board.widget.find_withtag("legal")), 3)
+        self.assertIn("棋子数 黑方 4  白方 1", find(self.client.screen, StatusPanel)._body.cget("text"))
+        self.assertIn("点棋盘上的格子落子", find(self.client.screen, HintPanel).widget.cget("text"))
+        board.press(SimpleNamespace(x=2, y=2))
+        self.assertEqual(self.client.message, "请点在棋盘的格子里")
+        self.click("A1")
+        self.assertTrue(self.client.last_failed)
+        self.assertIn("夹不住黑方的子", self.client.message)
+
+    def test_switching_between_lines_and_cells(self):
+        self.start("黑白棋", 8)
+        board = self.board()
+        self.controls.buttons["resign"].invoke()
+        self.start("围棋", 8)
+        self.assertIs(self.board(), board)
+        self.assertFalse(board.on_cells)
+        self.assertEqual(board.widget.find_withtag("legal"), ())
+        self.assertEqual(self.click("E5"), "黑方落子 E5，轮到白方")
+
     def test_quit_asks_only_when_something_would_be_lost(self):
         with mock.patch.object(gui.messagebox, "askyesno") as ask:
             self.start("围棋", 9)

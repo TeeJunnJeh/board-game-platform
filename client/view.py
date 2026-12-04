@@ -35,6 +35,7 @@ USAGE = {
     "quit": ("quit", "退出平台"),
 }
 SYNTAX_WIDTH = 19
+LEGAL = "+"         # 黑白棋里能下的空位
 
 
 def display_width(text):
@@ -110,8 +111,8 @@ class TitleBar(Component):
 
 class WelcomePanel(Component):
     def render(self):
-        return ["还没有开始对局。可以下五子棋（gomoku）或围棋（go），",
-                "棋盘大小 8 到 19，例如输入 start go 9 开始一局 9 路围棋。"]
+        return ["还没有开始对局。可以下五子棋（gomoku）、围棋（go）或黑白棋（othello），",
+                "棋盘大小 8 到 19（黑白棋只能是双数），例如输入 start go 9 开始一局 9 路围棋。"]
 
 
 class BoardPanel(Component):
@@ -122,13 +123,17 @@ class BoardPanel(Component):
         view = self._view
         size = view.size
         last = view.last_point          # 最后一手用括号标出来，大棋盘上也能马上找到
+        legal = view.legal_points()
         letters = "    " + " ".join(LETTERS[:size])
         lines = [letters]
         for row in range(size):
             cells = []
             for col in range(size):
                 stone = view.stone_at(row, col)
-                cells.append(stone.symbol if stone else ".")
+                if stone is not None:
+                    cells.append(stone.symbol)
+                else:
+                    cells.append(LEGAL if (row, col) in legal else ".")
             marked = last.col if last is not None and last.row == row else None
             number = size - row
             lines.append("{:>3}{} {}".format(number, self._join(cells, marked), number))
@@ -161,6 +166,10 @@ class StatusPanel(Component):
         if not v.over:
             lines.append("轮到 {}({})".format(v.current.name, v.current.symbol))
         lines.append("{} {}  {} {}".format(BLACK.name, BLACK.symbol, WHITE.name, WHITE.symbol))
+        if v.counts is not None:
+            lines.append("棋子数 {} {}  {} {}".format(BLACK.name, v.counts[BLACK], WHITE.name, v.counts[WHITE]))
+            if not v.over:
+                lines.append("{} 是现在可以下的位置".format(LEGAL))
         if v.last_move:
             lines.append("上一手 {}".format(v.last_move))
         if v.captures is not None:

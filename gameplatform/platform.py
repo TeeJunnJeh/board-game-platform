@@ -55,6 +55,10 @@ class GamePlatform:
     def kinds(self):
         return self._factory.kinds()
 
+    def sizes(self, kind):
+        """这种棋可以用的棋盘大小"""
+        return self._factory.sizes(kind)
+
     @property
     def state_name(self):
         return self._state.name
@@ -87,8 +91,11 @@ class GamePlatform:
         memento = game.play(point)
         self.history.push(memento)
         text = "{}落子 {}".format(mover.name, game.label(point))
-        if memento.captured:
-            text += "，提掉{} {} 子".format(mover.opponent.name, len(memento.captured))
+        effect = game.effect_text(memento)
+        if effect:
+            text += "，" + effect
+        if memento.skipped is not None:
+            text += "，{}无处可下，这一轮弃权".format(memento.skipped.name)
         return self._after_move(text)
 
     def _pass(self):
@@ -206,6 +213,25 @@ class GameView:
     @property
     def move_count(self):
         return self._platform.game.move_count
+
+    @property
+    def on_cells(self):
+        return self._platform.game.on_cells
+
+    @property
+    def counts(self):
+        """双方棋子数，只有按子数定胜负的棋才有，其他返回 None"""
+        game = self._platform.game
+        if not game.shows_counts:
+            return None
+        return {stone: game.board.count(stone) for stone in (BLACK, WHITE)}
+
+    def legal_points(self):
+        """需要在界面上标出来的可落子位置 {(行, 列)}，不需要标时为空"""
+        game = self._platform.game
+        if not game.marks_legal_moves:
+            return set()
+        return {(p.row, p.col) for p in game.legal_moves()}
 
     @property
     def captures(self):

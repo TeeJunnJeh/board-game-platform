@@ -17,6 +17,13 @@ class Stone:
     def opponent(self):
         return WHITE if self is BLACK else BLACK
 
+    # AI 推演时会复制整盘棋，棋子要保持是这两个对象，否则 is BLACK 的判断会失效
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
     @staticmethod
     def from_code(code):
         if code == BLACK.code:

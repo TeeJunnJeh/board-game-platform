@@ -28,9 +28,9 @@ COMMAND_NAMES = {
     "help": ("help", "帮助"),
     "quit": ("quit", "exit", "退出"),
 }
-GAME_NAMES = {"gomoku": ("gomoku", "五子棋"), "go": ("go", "围棋")}
+GAME_NAMES = {"gomoku": ("gomoku", "五子棋"), "go": ("go", "围棋"), "othello": ("othello", "reversi", "黑白棋", "翻转棋")}
 RULE_NAMES = {"area": ("area", "数子", "数子法"), "territory": ("territory", "数目", "数目法")}
-DEFAULT_SIZE = {"gomoku": 15, "go": 19}
+DEFAULT_SIZE = {"gomoku": 15, "go": 19, "othello": 8}
 ON_WORDS, OFF_WORDS = ("on", "show", "显示"), ("off", "hide", "隐藏")
 COORD = re.compile(r"[A-Za-z]\d{1,2}")
 SIZE = re.compile(r"(\d+)(?:路|[x*×](\d+))?", re.IGNORECASE)     # 9、9路、9x9、9*9 都可以
@@ -86,7 +86,7 @@ class CommandParser:
             raise InputError("请写上游戏类型，比如 start gomoku 15 或 start 围棋 19")
         kind = self._games.get(words[0].lower())
         if kind is None:
-            raise InputError("没有这种游戏 {}，可以选 gomoku（五子棋）或 go（围棋）".format(words[0]))
+            raise InputError("没有这种游戏 {}，可以选 gomoku（五子棋）、go（围棋）或 othello（黑白棋）".format(words[0]))
         size = DEFAULT_SIZE[kind]
         if len(words) >= 2:
             size = self._parse_size(words[0], words[1], DEFAULT_SIZE[kind])

@@ -3,9 +3,10 @@
 from ..errors import SettingError
 from .go import GoGame
 from .gomoku import GomokuGame
+from .othello import OthelloGame
 
 # 每种棋开局时允许的额外设置
-OPTION_NAMES = {GomokuGame: (), GoGame: ("scoring",)}
+OPTION_NAMES = {GomokuGame: (), GoGame: ("scoring",), OthelloGame: ()}
 
 
 class GameFactory:
@@ -20,15 +21,21 @@ class GameFactory:
     def kinds(self):
         return {key: cls.title for key, (cls, _) in self._kinds.items()}
 
+    def sizes(self, key):
+        return tuple(self._lookup(key)[0].sizes)
+
     def create(self, key, size, **options):
-        if key not in self._kinds:
-            raise SettingError("没有这种游戏 {}，可选 {}".format(key, "、".join(
-                "{}（{}）".format(k, t) for k, t in self.kinds().items())))
-        game_class, allowed = self._kinds[key]
+        game_class, allowed = self._lookup(key)
         unknown = [name for name in options if name not in allowed]
         if unknown:
             raise SettingError("{}没有 {} 这项设置".format(game_class.title, "、".join(unknown)))
         return game_class(size, **options)
+
+    def _lookup(self, key):
+        if key not in self._kinds:
+            raise SettingError("没有这种游戏 {}，可选 {}".format(key, "、".join(
+                "{}（{}）".format(k, t) for k, t in self.kinds().items())))
+        return self._kinds[key]
 
     @classmethod
     def standard(cls):

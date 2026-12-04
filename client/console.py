@@ -56,9 +56,10 @@ class ConsoleClient(Session):
         lines = ["全部指令，最后一列是其他写法"]
         for name, aliases in COMMAND_NAMES.items():
             lines.append("  " + pad(usage_line(name), 31) + "、".join(a for a in aliases if a != name))
-        lines += ["例如 start go 19、start 五子棋 15、start 围棋 9*9 数目",
+        lines += ["例如 start go 19、start 五子棋 15、start 围棋 9*9 数目、start othello 8",
                   "围棋最后可以加 area（数子法，默认）或 territory（数目法）",
-                  "不写大小时五子棋 15 路、围棋 19 路",
+                  "不写大小时五子棋 15 路、围棋 19 路、黑白棋 8 路，黑白棋只能用双数的大小",
+                  "黑白棋要夹住对方的子才能落子，棋盘上的 + 是现在可以下的位置，无处可下时自动弃权",
                   "坐标写成列字母加行号，列字母跳过 I，最下面一行是 1，例如 D4",
                   "每方每局可以悔棋 {} 次，棋局结束后不能悔棋".format(self.platform.view.undo_limit)]
         return "\n".join(lines)

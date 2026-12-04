@@ -14,6 +14,13 @@ class Point:
     row: int
     col: int
 
+    # 坐标不可变，复制棋局时直接共用，邻居表的键也还是同一批对象
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
 
 class Board:
     """棋盘。坐标对象和每个点的邻居在建棋盘时一次算好，之后反复使用，落子时不再新建对象"""

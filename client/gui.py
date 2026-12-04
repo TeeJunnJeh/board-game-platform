@@ -31,8 +31,7 @@ class ControlBar:
 
         self._kinds = {title: key for key, title in client.platform.kinds().items()}
         self.kind = ttk.Combobox(settings, values=list(self._kinds), state="readonly", width=7, font=FONT)
-        self.size = ttk.Combobox(settings, values=list(range(MIN_SIZE, MAX_SIZE + 1)), state="readonly", width=4,
-                                 font=FONT)
+        self.size = ttk.Combobox(settings, state="readonly", width=4, font=FONT)
         self.rule = ttk.Combobox(settings, values=list(RULES), state="readonly", width=7, font=FONT)
         self.kind.current(0)
         self.rule.current(0)
@@ -62,7 +61,10 @@ class ControlBar:
         return self._kinds[self.kind.get()]
 
     def _kind_changed(self, event=None):
-        self.size.set(DEFAULT_SIZE[self._kind_key()])
+        key = self._kind_key()
+        # 黑白棋只有双数的大小，下拉框里只列能用的
+        self.size.configure(values=list(self._client.platform.sizes(key)))
+        self.size.set(DEFAULT_SIZE[key])
         self.refresh()
 
     def _start(self):
@@ -123,6 +125,8 @@ class GuiClient(Session):
         return self.send(Command("move", ("{}{}".format(LETTERS[col], self.platform.view.size - row),)))
 
     def missed(self):
+        if self.platform.view.on_cells:
+            return self._tell("请点在棋盘的格子里", failed=True)
         return self._tell("请点在棋盘的交叉点上，点在几条线中间分不清要下在哪里", failed=True)
 
     def save(self):
@@ -147,13 +151,15 @@ class GuiClient(Session):
     def help_text(self):
         return "\n".join([
             "在窗口上方选好棋类、棋盘大小（{} 到 {} 路）和计分方法，点“开始”。".format(MIN_SIZE, MAX_SIZE),
-            "点棋盘上的交叉点落子，红点标出的是最后一手。",
+            "五子棋和围棋点交叉点落子，黑白棋点格子落子，红点标出的是最后一手。",
             "虚着只有围棋可以用，双方连续虚着就终局计分。",
             "每方每局可以悔棋 {} 次，棋局结束后不能悔棋。".format(self.platform.view.undo_limit),
             "“保存”和“读取”会打开文件对话框，存档和控制台版通用。",
             "",
             "五子棋不设禁手，连成五子或更多就赢，棋盘下满算平局。",
             "围棋终局时不判断死子，棋盘上的子都算活棋，死子要在终局前提掉。",
+            "黑白棋要夹住对方的子才能落子，带小圆点的是现在能下的格子；一方无处可下时自动弃权，",
+            "双方都无处可下或者棋盘下满时，棋子多的一方获胜。棋盘只能是双数路。",
         ])
 
     def quit(self):

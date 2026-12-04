@@ -24,6 +24,8 @@ LINE = "#4a3519"
 TEXT = "#202020"
 ERROR = "#b3261e"
 MARK = "#d7261e"
+FELT = "#2f7d4a"        # 黑白棋盘的绿色
+FELT_LINE = "#173d24"
 USAGE = {
     "start": "在上方选好棋类和大小，点“开始”",
     "load": "点“读取”打开存档",
@@ -97,7 +99,8 @@ class WelcomePanel(GuiComponent):
 
 class BoardPanel(GuiComponent):
     """画棋盘和棋子，把鼠标点击换成棋盘上的位置交给客户端。
-    每个交叉点放一个图片项，落子、提子时只改它显示哪张图片，换了棋盘大小才重新画"""
+    每个落子的位置放一个图片项，落子、提子、翻子时只改它显示哪张图片，换了棋盘才重新画。
+    五子棋和围棋的子下在交叉点上，黑白棋的子下在格子里"""
 
     def __init__(self, parent, view, images, on_click, on_miss, side):
         self._view = view
@@ -108,15 +111,17 @@ class BoardPanel(GuiComponent):
         self.widget = tk.Canvas(parent, width=side, height=side, bg=WOOD, highlightthickness=0, cursor="hand2")
         self.widget.bind("<Button-1>", self.press)
         self.size = None
+        self.on_cells = False
         self._items = []
         self._shown = []
         self._marker = None
 
     def refresh(self):
         view = self._view
-        if view.size != self.size:
-            self._draw_board(view.size)
+        if (view.size, view.on_cells) != (self.size, self.on_cells):
+            self._draw_board(view.size, view.on_cells)
         canvas = self.widget
+        self._mark_legal(view.legal_points())
         for row in range(self.size):
             for col in range(self.size):
                 stone = view.stone_at(row, col)
@@ -140,12 +145,17 @@ class BoardPanel(GuiComponent):
 
     def center(self, row, col):
         # 取整到像素，线和棋子用同一个整数坐标，棋子不会偏离交叉点一个像素
-        return round(self._margin + col * self._cell), round(self._margin + row * self._cell)
+        shift = 0.5 if self.on_cells else 0
+        return round(self._margin + (col + shift) * self._cell), round(self._margin + (row + shift) * self._cell)
 
     def point_at(self, x, y):
-        """把点击位置换成最近的交叉点 (行, 列)。点在棋盘外，或者离交叉点太远分不清时返回 None"""
+        """把点击位置换成棋盘上的 (行, 列)。点在棋盘外，或者离交叉点太远分不清时返回 None"""
         if self.size is None:
             return None
+        if self.on_cells:
+            row = math.floor((y - self._margin) / self._cell)
+            col = math.floor((x - self._margin) / self._cell)
+            return (row, col) if 0 <= row < self.size and 0 <= col < self.size else None
         row = round((y - self._margin) / self._cell)
         col = round((x - self._margin) / self._cell)
         if not (0 <= row < self.size and 0 <= col < self.size):
@@ -162,32 +172,68 @@ class BoardPanel(GuiComponent):
         else:
             self._on_click(*point)
 
-    def _draw_board(self, size):
+    def _draw_board(self, size, on_cells):
         canvas = self.widget
         canvas.delete("all")
-        self.size = size
+        self.size, self.on_cells = size, on_cells
         self._margin = self._side * 0.07
-        self._cell = (self._side - 2 * self._margin) / (size - 1)
-        self.diameter = max(8, int(self._cell * 0.94))
+        self._cell = (self._side - 2 * self._margin) / (size if on_cells else size - 1)
+        self.diameter = max(8, int(self._cell * (0.84 if on_cells else 0.94)))
+        if on_cells:
+            self._draw_cells(size)
+        else:
+            self._draw_lines(size)
+        # 坐标写法和控制台一样，列字母跳过 I，最下面一行是 1
+        low, high = self._margin / 2, self._side - self._margin / 2
+        for i in range(size):
+            pos = self.center(i, i)[0]
+            for x, y, text in ((pos, low, LETTERS[i]), (pos, high, LETTERS[i]),
+                               (low, pos, str(size - i)), (high, pos, str(size - i))):
+                canvas.create_text(x, y, text=text, font=SMALL_FONT, fill=LINE)
+        self._items = [[canvas.create_image(*self.center(row, col), state="hidden") for col in range(size)]
+                       for row in range(size)]
+        self._shown = [[None] * size for _ in range(size)]
+        self._legal = set()
+        # 用不描边的实心点，Tk 在 Windows 上挪走 2 像素宽的圆圈时，旧位置边上会残留一个像素
+        self._marker = canvas.create_oval(0, 0, 0, 0, fill=MARK, outline="", state="hidden")
+
+    def _draw_lines(self, size):
+        canvas = self.widget
         low, high = self.center(0, 0)[0], self.center(0, size - 1)[0]
         for i in range(size):
             pos = self.center(0, i)[0]
             width = 2 if i in (0, size - 1) else 1
             canvas.create_line(pos, low, pos, high, fill=LINE, width=width)
             canvas.create_line(low, pos, high, pos, fill=LINE, width=width)
-            # 坐标写法和控制台一样，列字母跳过 I，最下面一行是 1
-            for x, y, text in ((pos, low / 2, LETTERS[i]), (pos, self._side - low / 2, LETTERS[i]),
-                               (low / 2, pos, str(size - i)), (self._side - low / 2, pos, str(size - i))):
-                canvas.create_text(x, y, text=text, font=SMALL_FONT, fill=LINE)
         for row, col in self._star_points(size):
             x, y = self.center(row, col)
             r = max(2.5, self._cell * 0.1)
             canvas.create_oval(x - r, y - r, x + r, y + r, fill=LINE, outline=LINE)
-        self._items = [[canvas.create_image(*self.center(row, col), state="hidden") for col in range(size)]
-                       for row in range(size)]
-        self._shown = [[None] * size for _ in range(size)]
-        # 用不描边的实心点，Tk 在 Windows 上挪走 2 像素宽的圆圈时，旧位置边上会残留一个像素
-        self._marker = canvas.create_oval(0, 0, 0, 0, fill=MARK, outline="", state="hidden")
+
+    def _draw_cells(self, size):
+        canvas = self.widget
+        edges = [round(self._margin + i * self._cell) for i in range(size + 1)]
+        canvas.create_rectangle(edges[0], edges[0], edges[-1], edges[-1], fill=FELT, outline="")
+        for i, pos in enumerate(edges):
+            width = 2 if i in (0, size) else 1
+            canvas.create_line(pos, edges[0], pos, edges[-1], fill=FELT_LINE, width=width)
+            canvas.create_line(edges[0], pos, edges[-1], pos, fill=FELT_LINE, width=width)
+        # 黑白棋盘习惯在离角第二条线的交点上点四个小点
+        r = max(2.5, self._cell * 0.06)
+        for x in (edges[2], edges[-3]):
+            for y in (edges[2], edges[-3]):
+                canvas.create_oval(x - r, y - r, x + r, y + r, fill=FELT_LINE, outline="")
+
+    def _mark_legal(self, legal):
+        if legal == self._legal:
+            return
+        canvas = self.widget
+        canvas.delete("legal")
+        r = max(3, round(self._cell * 0.12))
+        for row, col in legal:
+            x, y = self.center(row, col)
+            canvas.create_oval(x - r, y - r, x + r, y + r, fill=FELT_LINE, outline="", tags="legal")
+        self._legal = legal
 
     @staticmethod
     def _star_points(size):
@@ -225,6 +271,8 @@ class StatusPanel(GuiComponent):
         else:
             self._turn.configure(text=" 轮到{}".format(v.current.name), image=self._images.get(v.current, 18))
         lines = []
+        if v.counts is not None:
+            lines.append("棋子数 {} {}  {} {}".format(BLACK.name, v.counts[BLACK], WHITE.name, v.counts[WHITE]))
         if v.last_move:
             lines.append("上一手 {}".format(v.last_move))
         if v.captures is not None:
@@ -243,7 +291,11 @@ class HintPanel(GuiComponent):
 
     def refresh(self):
         lines = ["现在可以做的操作（{}）".format(self._view.state_name)]
-        lines += ["· " + USAGE[name] for name in self._view.commands + ALWAYS]
+        for name in self._view.commands + ALWAYS:
+            text = USAGE[name]
+            if name == "move" and self._view.on_cells:
+                text = "点棋盘上的格子落子"
+            lines.append("· " + text)
         self.widget.configure(text="\n".join(lines))
 
 

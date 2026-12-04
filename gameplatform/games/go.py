@@ -29,6 +29,11 @@ class GoGame(Game):
             return "{}如果也虚着，棋局就结束并计分".format(self.current.name)
         return ""
 
+    def effect_text(self, memento):
+        if not memento.captured:
+            return ""
+        return "提掉{} {} 子".format(memento.move.stone.opponent.name, len(memento.captured))
+
     def _reset_rules(self):
         self.ko_point = None
         self.passes = 0
@@ -123,6 +128,3 @@ class GoGame(Game):
             return bool(self.group_of(point)[1])
         finally:
             board.remove(point)
-
-    def has_legal_move(self, stone):
-        return any(self.is_legal(p, stone) for p in self.board.points())
