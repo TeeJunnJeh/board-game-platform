@@ -7,7 +7,7 @@ from gameplatform.platform import GamePlatform
 from gameplatform.stone import BLACK, WHITE
 
 CHANGES = ("start", "restart", "move", "pass", "undo", "resign", "ai_move")      # 会改变棋局的指令
-FRESH = ("start", "restart", "load")    # 换了一局棋，原来的暂停不再算数
+FRESH = ("start", "restart", "load", "replay")      # 换了一局棋，原来的暂停不再算数
 ALWAYS = ("hint", "help", "quit")       # 任何时候都能用的指令
 
 
@@ -38,7 +38,7 @@ class Session:
         if command.name in CHANGES:
             self.changes += 1
             self.unsaved = self.platform.view.move_count > 0
-        elif command.name in ("save", "load"):
+        elif command.name in ("save", "load", "replay", "stop"):
             self.unsaved = False
         if command.name in FRESH:
             self.paused = False
@@ -47,7 +47,7 @@ class Session:
     @property
     def both_ai(self):
         view = self.platform.view
-        return all(view.player(stone).is_ai for stone in (BLACK, WHITE))
+        return all(view.seat(stone).is_ai for stone in (BLACK, WHITE))
 
     def extra_commands(self):
         """不归平台管、由会话自己处理的指令，提示里和平台的指令一起列出来"""
@@ -97,6 +97,26 @@ class Session:
 
     def _do_register(self, name, password):
         return self.platform.register(name, password)
+
+    def _do_records(self):
+        return self.platform.records()
+
+    def _do_replay(self, path):
+        return self.platform.replay(path)
+
+    def _do_next(self):
+        return self.platform.step_forward()
+
+    def _do_back(self):
+        return self.platform.step_back()
+
+    def _do_jump(self, number):
+        if number is None:
+            number = self.platform.view.replay_progress[1] if self.platform.view.replay_progress else 0
+        return self.platform.jump(number)
+
+    def _do_stop(self):
+        return self.platform.stop_replay()
 
     def _do_ai_move(self):
         return self.platform.ai_move()

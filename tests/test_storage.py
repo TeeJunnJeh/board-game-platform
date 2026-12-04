@@ -153,7 +153,7 @@ class StorageTest(unittest.TestCase):
         cases = {
             "不是 JSON": "这不是存档",
             "缺少格式标记": dict(good, format="x"),
-            "版本不对": dict(good, version=2),
+            "版本不对": dict(good, version=99),
             "游戏类型未知": dict(good, game="chess"),
             "棋盘太大": dict(good, size=25),
             "棋盘大小是小数": dict(good, size=9.5),

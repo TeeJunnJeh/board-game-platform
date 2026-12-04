@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from client import gui
+from client.commands import Command
 from client.gui_view import ERROR, BoardPanel, HintPanel, HintReminder, StatusPanel
 from client.images import COLORS, stone_png
 from gameplatform.accounts import AccountStore
@@ -91,7 +92,7 @@ class GuiTest(unittest.TestCase):
 
     def test_buttons_follow_the_platform_state(self):
         buttons = self.controls.buttons
-        self.assertEqual([n for n in buttons if self.enabled(buttons[n])], ["load"])
+        self.assertEqual([n for n in buttons if self.enabled(buttons[n])], ["load", "replay"])
         self.assertTrue(self.enabled(self.controls.start_button))
         self.start("五子棋", 9)
         self.assertEqual(self.client.message, "开始五子棋，9 路棋盘，黑方先走")
@@ -344,6 +345,62 @@ class GuiTest(unittest.TestCase):
         client.controls.start_button.invoke()
         self.assertIn("白方 bob（0 战 0 胜）", find(client.screen, StatusPanel)._body.cget("text"))
         self.assertFalse(self.enabled(client.controls.login_buttons[BLACK]))      # 对局中不能换人
+
+    def test_replay_buttons(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        path = os.path.join(folder, "r.sav")
+        self.start("五子棋", 9)
+        for label in ["E5", "D4", "E6"]:
+            self.click(label)
+        with mock.patch.object(gui.filedialog, "asksaveasfilename", return_value=path):
+            self.controls.buttons["save"].invoke()
+        with mock.patch.object(gui.filedialog, "askopenfilename", return_value=path):
+            self.controls.buttons["replay"].invoke()
+        self.assertIn("共 3 步，现在是开局", self.client.message)
+        self.assertEqual(self.controls.replay_row.winfo_manager(), "pack")     # 第三行换成回放按钮
+        self.assertEqual(self.controls.seats_row.winfo_manager(), "")
+        buttons = self.controls.replay_buttons
+        self.assertFalse(self.enabled(buttons["back"]))
+        buttons["next"].invoke()
+        self.assertEqual(self.client.message, "第 1 步，黑方落子 E5")
+        self.assertIn("回放 1 / 3 步", find(self.client.screen, StatusPanel)._body.cget("text"))
+        self.click("A1")
+        self.assertTrue(self.client.last_failed)
+        self.assertIn("正在回放，不能落子", self.client.message)
+        buttons["last"].invoke()
+        self.assertFalse(self.enabled(buttons["next"]))
+        buttons["first"].invoke()
+        self.assertEqual(self.client.platform.view.replay_progress, (0, 3))
+        buttons["auto"].invoke()
+        self.assertEqual(buttons["auto"].cget("text"), "停止播放")
+        for _ in range(4):
+            self.client.replay_tick()                   # 定时器每次走一步，走到最后自己停
+        self.assertEqual(self.client.platform.view.replay_progress, (3, 3))
+        self.assertFalse(self.client.auto_replay)
+        buttons["stop"].invoke()
+        self.assertEqual(self.client.message, "已结束回放")
+        self.assertEqual(self.controls.seats_row.winfo_manager(), "pack")
+
+    def test_records_dialog(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        store = AccountStore(os.path.join(folder, "accounts.json"))
+        store.register("alice", "1234")
+        client = gui.GuiClient(tk.Toplevel(self.root), platform=GamePlatform(accounts=store))
+        self.assertFalse(self.enabled(client.controls.records_button))     # 没人登录
+        client.send(Command("login", (BLACK, "alice", "1234")))
+        client.send(Command("start", ("gomoku", 9, None)))
+        client.send(Command("move", ("E5",)))
+        path = os.path.join(folder, "a.sav")
+        self.assertIn("已记到 alice 的录像列表里", client.send(Command("save", (path,))))
+        client.send(Command("resign"))
+        dialog = client.open_records()
+        self.assertEqual(dialog.paths, [os.path.abspath(path)])
+        dialog.listbox.selection_set(0)
+        self.assertIn("共 1 步", dialog.replay())             # 存档是在认输之前保存的
+        self.assertFalse(dialog.window.winfo_exists())
+        self.assertEqual(client.platform.view.player(BLACK).name, "alice")
 
     def test_quit_asks_only_when_something_would_be_lost(self):
         with mock.patch.object(gui.messagebox, "askyesno") as ask:

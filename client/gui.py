@@ -18,6 +18,7 @@ RULES = {"数子法": "area", "数目法": "territory"}
 SAVE_TYPES = [("棋局存档", "*.sav"), ("所有文件", "*.*")]
 SEAT_CHOICES = {"游客": None, "AI 一级": 1, "AI 二级": 2}
 AI_DELAY = 500      # AI 落子前停顿的毫秒数，让人先看清上一手
+REPLAY_DELAY = 800  # 自动播放时每一步之间的毫秒数
 
 
 class ControlBar:
@@ -45,8 +46,20 @@ class ControlBar:
                 tk.Label(settings, text=text, bg=BG, font=FONT).pack(side="left", padx=(0, 4))
             widget.pack(side="left", padx=(0, 14))
 
-        seats = tk.Frame(self.widget, bg=BG)
-        seats.pack(side="top", anchor="w", pady=(6, 0))
+        # 第三行平时是对弈双方，回放时换成翻看用的按钮，回放时本来也不能换人
+        third = tk.Frame(self.widget, bg=BG)
+        third.pack(side="top", anchor="w", fill="x", pady=(6, 0))
+        seats = self.seats_row = tk.Frame(third, bg=BG)
+        self.replay_row = tk.Frame(third, bg=BG)
+        self.replay_buttons = {}
+        for name, text, action in (("first", "开头", lambda: client.send(Command("jump", (0,)))),
+                                   ("back", "上一步", lambda: client.send(Command("back"))),
+                                   ("next", "下一步", lambda: client.send(Command("next"))),
+                                   ("last", "结尾", lambda: client.send(Command("jump", (None,)))),
+                                   ("auto", "自动播放", client.toggle_auto_replay),
+                                   ("stop", "结束回放", lambda: client.send(Command("stop")))):
+            self.replay_buttons[name] = ttk.Button(self.replay_row, text=text, command=action)
+            self.replay_buttons[name].pack(side="left", padx=(0, 6))
         self.seat_boxes = {}
         self.login_buttons = {}
         for stone in (BLACK, WHITE):
@@ -58,7 +71,9 @@ class ControlBar:
             self.login_buttons[stone] = ttk.Button(seats, text="登录…", command=lambda s=stone: client.open_login(s))
             self.login_buttons[stone].pack(side="left", padx=(0, 14))
         self.pause_button = ttk.Button(seats, command=client.toggle_pause)
-        self.pause_button.pack(side="left")
+        self.pause_button.pack(side="left", padx=(0, 6))
+        self.records_button = ttk.Button(seats, text="录像…", command=client.open_records)
+        self.records_button.pack(side="left")
 
         self.buttons = {}
         for name, text, action in (("restart", "重新开始", lambda: client.send(Command("restart"))),
@@ -66,8 +81,9 @@ class ControlBar:
                                    ("undo", "悔棋", lambda: client.send(Command("undo"))),
                                    ("resign", "认输", lambda: client.send(Command("resign"))),
                                    ("save", "保存…", client.save),
-                                   ("load", "读取…", client.load)):
-            self.buttons[name] = ttk.Button(actions, text=text, command=action)
+                                   ("load", "读取…", client.load),
+                                   ("replay", "回放…", client.open_replay)):
+            self.buttons[name] = ttk.Button(actions, text=text, command=action, width=8)
             self.buttons[name].pack(side="left", padx=(0, 6))
         self.hint_button = ttk.Button(actions, command=client.toggle_hints)
         self.hint_button.pack(side="left", padx=(18, 6))
@@ -106,13 +122,24 @@ class ControlBar:
         _enable(self.rule, can_start and self._kind_key() == "go")
         # 下拉框总是显示平台上实际坐着的是谁，换人失败时也会变回去
         for stone, box in self.seat_boxes.items():
-            player = view.player(stone)
+            player = view.seat(stone)
             box.set(seat_choice(player))
             _enable(box, "ai" in commands)
             _enable(self.login_buttons[stone], "login" in commands)
         self.pause_button.configure(text="继续" if client.paused else "暂停")
         _enable(self.pause_button, client.both_ai and view.ai_to_move)
+        _enable(self.records_button, "records" in commands and any(view.seat(s).has_account for s in (BLACK, WHITE)))
         self.hint_button.configure(text="隐藏提示" if client.show_hints else "显示提示")
+        progress = view.replay_progress
+        shown, hidden = (self.replay_row, self.seats_row) if progress else (self.seats_row, self.replay_row)
+        hidden.pack_forget()
+        shown.pack(side="left")
+        if progress:
+            position, total = progress
+            for name, on in (("first", position > 0), ("back", position > 0), ("next", position < total),
+                             ("last", position < total), ("auto", position < total)):
+                _enable(self.replay_buttons[name], on)
+            self.replay_buttons["auto"].configure(text="停止播放" if client.auto_replay else "自动播放")
 
 
 def _enable(widget, on):
@@ -124,6 +151,44 @@ def seat_choice(player):
     if not player.is_ai:
         return player.name
     return next(text for text, level in SEAT_CHOICES.items() if level == player.level)
+
+
+class RecordsDialog:
+    """列出登录的玩家保存过的录像，选一个点“回放”"""
+
+    def __init__(self, client):
+        self._client = client
+        view = client.platform.view
+        self.paths = []
+        top = self.window = tk.Toplevel(client.master)
+        top.title("我的录像")
+        top.configure(bg=BG, padx=16, pady=12)
+        top.transient(client.master)
+        self.listbox = tk.Listbox(top, font=FONT, width=60, height=10, activestyle="none")
+        self.listbox.pack(side="top", fill="both")
+        for stone in (BLACK, WHITE):
+            for path in view.seat(stone).saved_replays() or ():
+                self.paths.append(path)
+                self.listbox.insert("end", "{}  {}".format(view.seat(stone).name, path))
+        if not self.paths:
+            self.listbox.insert("end", "登录的玩家还没有保存过录像，保存对局时会自动记到这里")
+        buttons = tk.Frame(top, bg=BG)
+        buttons.pack(side="top", pady=(8, 0))
+        ttk.Button(buttons, text="回放", command=self.replay).pack(side="left", padx=4)
+        ttk.Button(buttons, text="关闭", command=self.close).pack(side="left", padx=4)
+        self.listbox.bind("<Double-Button-1>", lambda event: self.replay())
+
+    def replay(self):
+        chosen = self.listbox.curselection()
+        if not self.paths or not chosen:
+            return None
+        message = self._client.send(Command("replay", (self.paths[chosen[0]],)))
+        if not self._client.last_failed:
+            self.close()
+        return message
+
+    def close(self):
+        self.window.destroy()
 
 
 class LoginDialog:
@@ -204,6 +269,8 @@ class GuiClient(Session):
                                          round(290 * scale))
         self.ai_delay = AI_DELAY
         self._ai_job = None
+        self.auto_replay = False
+        self._replay_job = None
         self.controls = ControlBar(master, self)
         self.controls.widget.pack(side="top", fill="x", pady=(0, 10))
         self.screen = None
@@ -218,6 +285,36 @@ class GuiClient(Session):
 
     def open_login(self, stone):
         return LoginDialog(self, stone)
+
+    def open_records(self):
+        return RecordsDialog(self)
+
+    def open_replay(self):
+        path = filedialog.askopenfilename(parent=self.master, title="回放存档", filetypes=SAVE_TYPES)
+        if not path:
+            return self._tell("没有选择文件，当前局面不变")
+        return self.send(Command("replay", (path,)))
+
+    def toggle_auto_replay(self):
+        self.auto_replay = not self.auto_replay
+        if self._replay_job is not None:
+            self.master.after_cancel(self._replay_job)
+            self._replay_job = None
+        if self.auto_replay:
+            self._replay_job = self.master.after(REPLAY_DELAY, self.replay_tick)
+        self.refresh()
+        return self.auto_replay
+
+    def replay_tick(self):
+        """自动播放时由定时器调用，每次往下走一步，走到最后就停"""
+        self._replay_job = None
+        progress = self.platform.view.replay_progress
+        if not self.auto_replay or progress is None or progress[0] >= progress[1]:
+            self.auto_replay = False
+            self.refresh()
+            return
+        self.send(Command("next"))
+        self._replay_job = self.master.after(REPLAY_DELAY, self.replay_tick)
 
     def toggle_pause(self):
         if self.paused:
@@ -237,6 +334,8 @@ class GuiClient(Session):
             self._ai_job = self.master.after(self.ai_delay, self.ai_step)
 
     def click(self, row, col):
+        if self.platform.view.replay_progress is not None:
+            return self._tell("正在回放，不能落子。点“结束回放”回到开始界面，也可以直接点“开始”新开一局", failed=True)
         if "move" not in self.platform.view.commands:
             # 有棋盘又不能落子只能是棋局已经结束，后端的提示是按控制台指令写的，这里换成按钮的说法
             return self._tell("这局棋已经结束，不能再落子。可以点“开始”新开一局，或者点“重新开始”", failed=True)
@@ -276,7 +375,8 @@ class GuiClient(Session):
             "开局前在“黑方”“白方”下拉框里选游客或 AI，点“登录…”可以登录或注册账号。",
             "登录的玩家显示用户名和战绩，一局结束后更新战绩；下拉框里选“游客”就退出登录。",
             "和 AI 下时悔棋会把 AI 跟着下的那一手一起撤回；双方都是 AI 时会自己下完，可以点“暂停”。",
-            "“保存”和“读取”会打开文件对话框，存档和控制台版通用。",
+            "“保存”和“读取”会打开文件对话框，存档和控制台版通用。存档里记下了每一步和双方是谁。",
+            "“回放…”从开局开始一步一步看存档，“录像…”列出登录玩家保存过的对局。",
             "",
             "五子棋不设禁手，连成五子或更多就赢，棋盘下满算平局。",
             "围棋终局时不判断死子，棋盘上的子都算活棋，死子要在终局前提掉。",
@@ -289,8 +389,9 @@ class GuiClient(Session):
                                                     icon="warning"):
             self._tell("已取消退出，可以先点“保存”把这局存下来")
             return False
-        if self._ai_job is not None:
-            self.master.after_cancel(self._ai_job)
+        for job in (self._ai_job, self._replay_job):
+            if job is not None:
+                self.master.after_cancel(job)
         self.master.destroy()
         return True
 

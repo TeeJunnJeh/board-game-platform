@@ -46,6 +46,8 @@ class ConsoleClient(Session):
 
     def handle(self, line):
         """解析并执行一行指令，返回给用户的反馈。写法不对时不抛出，而是把原因作为反馈"""
+        if not line.strip() and self.platform.view.replay_progress is not None:
+            line = "next"                   # 回放时直接按回车就是看下一步
         try:
             command = self._parser.parse(line)
             if command.name in ("login", "register"):
@@ -120,6 +122,8 @@ class ConsoleClient(Session):
                   "register alice 注册账号，login 黑 alice 让黑方登录，密码接下来单独输入，屏幕上不显示；",
                   "登录的玩家显示用户名和战绩，一局结束后更新战绩，guest 黑 退出登录",
                   "双方都是 AI 时会自己下完，按 Ctrl+C 暂停",
+                  "replay 文件名 从开局开始回放存档，直接按回车或 next 看下一步，back 退一步，jump 10 跳到第 10 步，",
+                  "jump end 跳到最后，stop 结束回放；records 列出登录玩家保存过的录像",
                   "每方每局可以悔棋 {} 次，棋局结束后不能悔棋；".format(self.platform.view.undo_limit)
                   + "和 AI 下时悔棋会把 AI 跟着下的那一手一起撤回"]
         return "\n".join(lines)

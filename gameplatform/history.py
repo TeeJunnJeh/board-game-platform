@@ -49,6 +49,10 @@ class MoveHistory:
         del self._mementos[-count:]
         return taken[::-1]
 
+    def pop(self):
+        """交回最后一个备忘录，不算悔棋。回放时往回退用"""
+        return self._mementos.pop()
+
     def restore_undo_used(self, stone, used):
         if type(used) is not int or not 0 <= used <= self.undo_limit:
             raise StorageError("存档里{}的悔棋次数 {!r} 不合法，应在 0 到 {} 之间".format(stone.name, used, self.undo_limit))

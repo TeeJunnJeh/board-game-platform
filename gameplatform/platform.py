@@ -8,9 +8,10 @@ from .accounts import AccountStore
 from .errors import AccountError, CommandNotAllowedError, GameError, SettingError, StorageError, UndoError
 from .games.factory import GameFactory
 from .history import DEFAULT_UNDO_LIMIT, MoveHistory
-from .players import AIPlayer, Guest, Member
-from .record import PASS
-from .states import IdleState, OverState, PlayingState
+from .players import AIPlayer, Guest, Member, recorded_player
+from .record import PASS, RESIGN
+from .replay import Replay
+from .states import IdleState, OverState, PlayingState, ReplayState
 from .stone import BLACK, WHITE, Stone
 from .storage import GameStorage
 
@@ -29,8 +30,10 @@ class GamePlatform:
         self.game = None
         self.history = MoveHistory(undo_limit)
         self.seats = {BLACK: Guest(), WHITE: Guest()}
-        # 三个状态对象各建一次，切换阶段时只换引用
+        self._replay = None
+        # 状态对象各建一次，切换阶段时只换引用
         self._idle, self._playing, self._over = IdleState(), PlayingState(), OverState()
+        self._replaying = ReplayState()
         self._state = self._idle
         self.view = GameView(self)
 
@@ -75,6 +78,46 @@ class GamePlatform:
     def register(self, name, password):
         return self._state.register(self, name, password)
 
+    def replay(self, path):
+        """读取存档进入回放，从开局开始一步一步看"""
+        return self._state.replay(self, path)
+
+    def step_forward(self):
+        return self._state.step(self, True)
+
+    def step_back(self):
+        return self._state.step(self, False)
+
+    def jump(self, number):
+        return self._state.jump(self, number)
+
+    def stop_replay(self):
+        return self._state.stop_replay(self)
+
+    def records(self):
+        """登录的玩家各自保存过的录像"""
+        lines = []
+        for stone in (BLACK, WHITE):
+            player = self.seats[stone]
+            paths = player.saved_replays()
+            if paths is None:
+                continue
+            if not paths:
+                lines.append("{} 还没有保存过录像".format(player.name))
+                continue
+            lines.append("{} 保存过 {} 个录像".format(player.name, len(paths)))
+            for i, path in enumerate(paths, 1):
+                lines.append("  {}. {}{}".format(i, path, "" if os.path.exists(path) else "（文件已经不在了）"))
+        if not lines:
+            raise CommandNotAllowedError("还没有人登录。登录以后保存的对局会记到自己的录像列表里")
+        return "\n".join(lines)
+
+    def shown_player(self, stone):
+        """界面上显示的某一方。回放时显示存档里记下的人，平时显示现在坐着的人"""
+        if self._replay is not None:
+            return self._replay.players[stone]
+        return self.seats[stone]
+
     def kinds(self):
         return self._factory.kinds()
 
@@ -101,7 +144,8 @@ class GamePlatform:
                 raise SettingError("{}没有{} AI，请先给{}换一个级别".format(
                     game.title, ai.level_name(player.level), stone.name))
         self.game = game
-        self.history.clear()
+        self.history = MoveHistory(self._undo_limit)
+        self._replay = None
         self._state = self._playing
         return "开始{}，{} 路棋盘{}，黑方先走".format(game.title, game.size, self._rule_text(game))
 
@@ -112,23 +156,29 @@ class GamePlatform:
         return "重新开始{}，{} 路棋盘{}，黑方先走".format(self.game.title, self.game.size, self._rule_text(self.game))
 
     def _place(self, row, col):
-        game = self.game
-        point = game.board.point(row, col)
-        mover = game.current
-        memento = game.play(point)
+        memento = self.game.play(self.game.board.point(row, col))
         self.history.push(memento)
-        text = "{}落子 {}".format(mover.name, game.label(point))
+        return self._after_move(self._move_text(memento))
+
+    def _pass(self):
+        memento = self.game.pass_turn()
+        self.history.push(memento)
+        return self._after_move(self._move_text(memento))
+
+    def _move_text(self, memento):
+        """一步棋的说明，下棋和回放共用，比如“黑方落子 E5，提掉白方 1 子”"""
+        move, game = memento.move, self.game
+        if move.kind == PASS:
+            return "{}虚着".format(move.stone.name)
+        if move.kind == RESIGN:
+            return "{}认输".format(move.stone.name)
+        text = "{}落子 {}".format(move.stone.name, game.label(move.point))
         effect = game.effect_text(memento)
         if effect:
             text += "，" + effect
         if memento.skipped is not None:
             text += "，{}无处可下，这一轮弃权".format(memento.skipped.name)
-        return self._after_move(text)
-
-    def _pass(self):
-        mover = self.game.current
-        self.history.push(self.game.pass_turn())
-        return self._after_move("{}虚着".format(mover.name))
+        return text
 
     def _resign(self):
         # 只有一方是真人时，认输的总是真人，不管现在轮到谁
@@ -218,30 +268,99 @@ class GamePlatform:
         return move.stone.name + what
 
     def _save(self, path):
-        replaced = self._storage.save(path, self.game, self.history)
+        replaced = self._storage.save(path, self.game, self.history, self.seats)
+        full = os.path.abspath(path)
         # 写出完整路径，用户才知道文件存到了哪里
-        return "已把当前局面保存到 {}{}".format(os.path.abspath(path), "，覆盖了原来的存档" if replaced else "")
+        text = "已把当前局面保存到 {}{}".format(full, "，覆盖了原来的存档" if replaced else "")
+        notes = [self.seats[s].replay_saved(full) for s in (BLACK, WHITE)]
+        return "。".join([text] + [n for n in notes if n])
 
     def _load(self, path):
         saved = self._storage.read(path)
-        try:
-            game = self._factory.create(saved.key, saved.size, **saved.options)
-        except SettingError as e:
-            raise StorageError("存档里的开局设置不合法（{}）".format(e))
+        game = self._new_game_from(saved)
         history = MoveHistory(self._undo_limit)
         for number, (code, text) in enumerate(saved.moves, 1):
-            history.push(self._replay(game, number, Stone.from_code(code), text))
+            history.push(self._apply_step(game, number, Stone.from_code(code), text))
         for stone in (BLACK, WHITE):
             history.restore_undo_used(stone, saved.undo_used.get(stone.code, 0))
         # 全部检查通过才替换，读档失败时原来的棋局不受影响
-        self.game, self.history = game, history
+        self.game, self.history, self._replay = game, history, None
         self._state = self._over if game.over else self._playing
         status = "已经结束，{}".format(game.result) if game.over else "轮到{}".format(game.current.name)
-        return self._with_notice("已读取 {}，{} {} 路，共 {} 手，{}".format(
-            path, game.title, game.size, game.move_count, status))
+        text = "已读取 {}，{} {} 路，共 {} 手，{}".format(path, game.title, game.size, game.move_count, status)
+        return self._with_notice("。".join([text] + self._seat_ais_from(saved.players, game)))
+
+    def _seat_ais_from(self, recorded, game):
+        """存档里是 AI 的一方继续由同级的 AI 来下；存档里是真人、现在却坐着 AI 的，换回游客。
+        登录的玩家要输密码，不能靠读档换人，所以真人的座位不动"""
+        notes = []
+        for stone in (BLACK, WHITE):
+            info = recorded.get(stone.code)
+            if info is None:
+                continue
+            if info["type"] == "ai" and info["level"] in ai.levels(game.key):
+                if not (self.seats[stone].is_ai and self.seats[stone].level == info["level"]):
+                    self.seats[stone] = AIPlayer(info["level"], self._rng)
+                    notes.append("{}按存档由 {}来下".format(stone.name, self.seats[stone].name))
+            elif info["type"] != "ai" and self.seats[stone].is_ai:
+                self.seats[stone] = Guest()
+                notes.append("{}按存档换回真人".format(stone.name))
+        return notes
+
+    def _new_game_from(self, saved):
+        try:
+            return self._factory.create(saved.key, saved.size, **saved.options)
+        except SettingError as e:
+            raise StorageError("存档里的开局设置不合法（{}）".format(e))
+
+    def _start_replay(self, path):
+        saved = self._storage.read(path)
+        game = self._new_game_from(saved)
+        steps = [(Stone.from_code(code), text) for code, text in saved.moves]
+        players = {s: recorded_player(saved.players.get(s.code)) for s in (BLACK, WHITE)}
+        replay = Replay(game, steps, players, self._apply_step)
+        # 先整局走一遍，有不合法的步在这里就报错，回放到一半才发现就晚了
+        replay.jump(replay.total)
+        replay.jump(0)
+        self.game, self.history, self._replay = game, replay.history, replay
+        self._state = self._replaying
+        return "开始回放 {}，{} {} 路，共 {} 步，现在是开局".format(path, game.title, game.size, replay.total)
+
+    def _step(self, forward):
+        replay = self._replay
+        if forward:
+            memento = replay.forward()
+            return "第 {} 步，{}".format(replay.position, self._step_text(memento))
+        replay.backward()
+        return "退回到" + self._position_text()
+
+    def _jump(self, number):
+        replay = self._replay
+        if not 0 <= number <= replay.total:
+            raise CommandNotAllowedError("这个存档一共 {} 步，可以跳到 0 到 {} 步，0 是开局".format(replay.total, replay.total))
+        replay.jump(number)
+        text = "跳到" + self._position_text()
+        if replay.position > 0:
+            text += "，" + self._step_text(replay.history.last())
+        return text
+
+    def _stop_replay(self):
+        self.game, self.history, self._replay = None, MoveHistory(self._undo_limit), None
+        self._state = self._idle
+        return "已结束回放"
+
+    def _position_text(self):
+        return "开局" if self._replay.position == 0 else "第 {} 步".format(self._replay.position)
+
+    def _step_text(self, memento):
+        text = self._move_text(memento)
+        if self.game.over:
+            text += "。棋局结束，" + self.game.result
+        return text
 
     @staticmethod
-    def _replay(game, number, stone, text):
+    def _apply_step(game, number, stone, text):
+        """按存档走第 number 步，读档和回放共用。不合法时说明是第几步出的问题"""
         try:
             if game.over:
                 raise StorageError("棋局在这一步之前已经结束")
@@ -280,8 +399,18 @@ class GameView:
         return self._platform.commands()
 
     def player(self, stone):
-        """坐在 stone 这一方的是谁。只用来显示名字和战绩"""
+        """界面上显示的 stone 这一方，回放时是存档里记下的人。只用来显示名字和战绩"""
+        return self._platform.shown_player(stone)
+
+    def seat(self, stone):
+        """现在实际坐在 stone 这一方的是谁，换人的下拉框按这个显示"""
         return self._platform.seats[stone]
+
+    @property
+    def replay_progress(self):
+        """回放时返回 (已经走到第几步, 一共几步)，不在回放时返回 None"""
+        replay = self._platform._replay
+        return None if replay is None else (replay.position, replay.total)
 
     @property
     def ai_to_move(self):

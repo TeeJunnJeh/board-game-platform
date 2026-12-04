@@ -13,6 +13,7 @@ from .errors import GameError
 
 class Player(ABC):
     is_ai = False
+    has_account = False     # 登录了账号，才有战绩和录像列表
 
     @property
     @abstractmethod
@@ -35,6 +36,10 @@ class Player(ABC):
         """这一方参加的对局存到了 path，要和账号关联的在这里记。返回要告诉用户的话"""
         return ""
 
+    def saved_replays(self):
+        """和这一方关联的录像。没有账号的返回 None"""
+        return None
+
     @abstractmethod
     def to_dict(self):
         """存档时记下这一方是谁"""
@@ -51,6 +56,7 @@ class Guest(Player):
 
 class Member(Player):
     """登录了的用户。战绩登录时从账号文件读一次，之后由自己更新，显示时不用再读文件"""
+    has_account = True
 
     def __init__(self, store, name):
         self._store = store
@@ -78,8 +84,41 @@ class Member(Player):
             return "没能记到 {} 的录像列表里，{}".format(self._name, e)
         return "已记到 {} 的录像列表里".format(self._name)
 
+    def saved_replays(self):
+        try:
+            return self._store.replays(self._name)
+        except GameError:
+            return []
+
     def to_dict(self):
         return {"type": "user", "name": self._name}
+
+
+class Recorded(Player):
+    """存档里记下的一方，回放时只用来显示，不会下棋也不记战绩"""
+
+    def __init__(self, info, name, is_ai=False):
+        self._info = info
+        self._name = name
+        self.is_ai = is_ai
+
+    @property
+    def name(self):
+        return self._name
+
+    def to_dict(self):
+        return dict(self._info)
+
+
+def recorded_player(info):
+    """按存档里的记录还原出用来显示的一方，第一阶段的存档没有这项记录"""
+    if info is None:
+        return Recorded({"type": "guest"}, "未记录")
+    if info["type"] == "user":
+        return Recorded(info, info["name"])
+    if info["type"] == "ai":
+        return Recorded(info, "AI（{}）".format(level_name(info["level"])), is_ai=True)
+    return Recorded(info, "游客")
 
 
 class AIPlayer(Player):

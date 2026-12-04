@@ -94,6 +94,10 @@ class Game(ABC):
     def restore(self, memento):
         """按备忘录撤回一步，回到走这一步之前的样子"""
         move = memento.move
+        if move.kind == RESIGN:
+            # 认输不算一手，也不换手，撤回时只把结果去掉。回放往回退时会遇到
+            self.over, self.winner, self.result = False, None, ""
+            return
         if move.kind == PLACE:
             self.board.remove(move.point)
             # 提掉的子和翻过来的子原来都是对方的

@@ -30,6 +30,12 @@ COMMAND_NAMES = {
     "guest": ("guest", "游客", "真人", "logout", "退出登录"),
     "login": ("login", "登录"),
     "register": ("register", "注册"),
+    "records": ("records", "录像", "我的录像"),
+    "replay": ("replay", "回放"),
+    "next": ("next", "n", "下一步"),
+    "back": ("back", "b", "上一步"),
+    "jump": ("jump", "跳到"),
+    "stop": ("stop", "结束回放"),
     "continue": ("continue", "继续"),
     "hint": ("hint", "提示"),
     "help": ("help", "帮助"),
@@ -43,7 +49,8 @@ LEVEL_NAMES = {1: ("1", "一", "一级"), 2: ("2", "二", "二级"), 3: ("3", "�
 ON_WORDS, OFF_WORDS = ("on", "show", "显示"), ("off", "hide", "隐藏")
 COORD = re.compile(r"[A-Za-z]\d{1,2}")
 SIZE = re.compile(r"(\d+)(?:路|[x*×](\d+))?", re.IGNORECASE)     # 9、9路、9x9、9*9 都可以
-PATH_COMMANDS = ("save", "load")
+PATH_COMMANDS = ("save", "load", "replay")
+END_WORDS = ("end", "最后", "末尾")
 
 
 def _lookup(table):
@@ -133,6 +140,15 @@ class CommandParser:
         return Command(name, (path,))
 
     _parse_load = _parse_save
+    _parse_replay = _parse_save
+
+    def _parse_jump(self, name, rest):
+        # jump end 跳到最后一步，步数交给后端去判断有没有超出
+        if rest.lower() in END_WORDS:
+            return Command(name, (None,))
+        if not rest.isdigit():
+            raise InputError("请写上跳到第几步，比如 jump 10，jump 0 回到开局，jump end 跳到最后")
+        return Command(name, (int(rest),))
 
     def _parse_ai(self, name, rest):
         words = rest.split()

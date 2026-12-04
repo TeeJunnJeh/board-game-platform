@@ -39,6 +39,12 @@ USAGE = {
     "guest": "下拉框里选“游客”换回没登录的真人",
     "login": "点“登录…”输入用户名和密码",
     "register": "登录窗口里可以注册新账号",
+    "records": "点“录像…”看登录玩家保存过的对局",
+    "replay": "点“回放…”选一个存档，一步一步看",
+    "next": "点“下一步”或“自动播放”往下看",
+    "back": "点“上一步”退回一步",
+    "jump": "点“开头”“结尾”跳到头尾",
+    "stop": "点“结束回放”回到开始的界面",
     "continue": "点“继续”让 AI 接着下",
     "hint": "点“隐藏提示”收起这些提示",
     "help": "点“帮助”查看用法和规则",
@@ -287,7 +293,9 @@ class StatusPanel(GuiComponent):
         if v.captures is not None:
             lines.append("提子 {} {}  {} {}".format(BLACK.name, v.captures[BLACK], WHITE.name, v.captures[WHITE]))
             lines.append("连续虚着 {}".format(v.passes))
-        if not v.over:
+        if v.replay_progress is not None:
+            lines.append("回放 {} / {} 步".format(*v.replay_progress))
+        elif not v.over:
             lines.append("可悔棋 {} {} 次  {} {} 次".format(
                 BLACK.name, v.undo_left(BLACK), WHITE.name, v.undo_left(WHITE)))
         self._body.configure(text="\n".join(lines))

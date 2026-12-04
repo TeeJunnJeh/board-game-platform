@@ -34,6 +34,13 @@ USAGE = {
     "guest": ("guest 白", "换回游客"),
     "login": ("login 黑 名字", "登录账号"),
     "register": ("register 名字", "注册账号"),
+    "records": ("records", "我的录像"),
+    "seats": ("ai、login 等", "换人和账号"),
+    "replay": ("replay 文件名", "回放存档"),
+    "next": ("next 或回车", "下一步"),
+    "back": ("back", "上一步"),
+    "jump": ("jump 步数", "跳到某一步"),
+    "stop": ("stop", "结束回放"),
     "continue": ("continue", "继续对弈"),
     "hint": ("hint", "隐藏提示"),
     "help": ("help", "全部指令"),
@@ -41,6 +48,7 @@ USAGE = {
 }
 SYNTAX_WIDTH = 19
 LEGAL = "+"         # 黑白棋里能下的空位
+SEAT_COMMANDS = ("ai", "guest", "login", "register", "records")     # 提示里合成一行，详细的看 help
 
 
 def display_width(text):
@@ -197,7 +205,9 @@ class StatusPanel(Component):
             first, *rest = wrap(v.result, SIDE_WIDTH - 5)
             lines.append("结果 " + first)
             lines += ["     " + text for text in rest]
-        else:
+        if v.replay_progress is not None:
+            lines.append("回放 {} / {} 步".format(*v.replay_progress))
+        elif not v.over:
             lines.append("可悔棋 {} {} 次  {} {} 次".format(BLACK.name, v.undo_left(BLACK), WHITE.name, v.undo_left(WHITE)))
         return lines
 
@@ -223,8 +233,12 @@ class HintPanel(Component):
 
     def render(self):
         lines = ["", "现在可以用的指令（{}）".format(self._view.state_name)]
-        names = self._view.commands + self._client.extra_commands() + ALWAYS
-        lines += ["  " + usage_line(name) for name in names]
+        shown = []
+        for name in self._view.commands + self._client.extra_commands() + ALWAYS:
+            name = "seats" if name in SEAT_COMMANDS else name
+            if name not in shown:
+                shown.append(name)
+        lines += ["  " + usage_line(name) for name in shown]
         return lines
 
 

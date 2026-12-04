@@ -8,7 +8,8 @@ import errno
 import json
 import os
 import tempfile
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 
 from . import coords
 from .errors import StorageError
@@ -16,8 +17,10 @@ from .record import PASS, PLACE, RESIGN
 from .stone import BLACK, WHITE
 
 FORMAT = "board-game-platform"
-VERSION = 1
+VERSION = 2
+READABLE = (1, 2)               # 第 1 版是第一阶段的存档，没有记双方是谁，照样能读
 MAX_SAVE_BYTES = 1 << 20        # 一局 19 路围棋的存档也只有十几 KB，超过 1 MB 的肯定不是存档
+PLAYER_TYPES = {"guest": (), "user": (("name", str),), "ai": (("level", int),)}      # 每种还要有哪些字段
 
 
 @dataclass(frozen=True)
@@ -27,11 +30,13 @@ class SavedGame:
     options: dict
     moves: tuple        # 每一项是 (棋子代号, "D4" 或 "pass" 或 "resign")
     undo_used: dict     # {"B": 次数, "W": 次数}
+    players: dict = field(default_factory=dict)     # {"B": {"type": "user", "name": "alice"}, ...}，旧存档为空
 
 
 class GameStorage:
-    def save(self, path, game, history):
-        """保存当前局面。返回 True 表示覆盖了原来的存档，False 表示新建了文件"""
+    def save(self, path, game, history, players=None):
+        """保存当前局面。每一步都按顺序记下来，读档和回放时照着重走一遍，所以也就记下了局面变化的全过程。
+        返回 True 表示覆盖了原来的存档，False 表示新建了文件"""
         replaced = self._check_target(path)
         data = {
             "format": FORMAT,
@@ -39,6 +44,9 @@ class GameStorage:
             "game": game.key,
             "size": game.size,
             "options": game.options(),
+            "players": {s.code: p.to_dict() for s, p in (players or {}).items()},
+            "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "result": game.result,
             "moves": [[m.stone.code, self._move_text(m, game.size)] for m in history.moves()],
             "undo_used": {s.code: history.undo_used(s) for s in (BLACK, WHITE)},
         }
@@ -97,10 +105,10 @@ class GameStorage:
 
         if not isinstance(data, dict) or data.get("format") != FORMAT:
             raise bad("缺少本平台的格式标记")
-        if data.get("version") != VERSION:
+        if data.get("version") not in READABLE:
             raise bad("版本 {!r} 无法识别".format(data.get("version")))
         key, size, options = data.get("game"), data.get("size"), data.get("options", {})
-        moves, undo_used = data.get("moves"), data.get("undo_used", {})
+        moves, undo_used, players = data.get("moves"), data.get("undo_used", {}), data.get("players", {})
         if not isinstance(key, str):
             raise bad("没有游戏类型")
         if type(size) is not int:
@@ -115,7 +123,16 @@ class GameStorage:
                 raise bad("第 {} 步的格式不对".format(i))
         if not isinstance(undo_used, dict):
             raise bad("悔棋次数的格式不对")
-        return SavedGame(key, size, dict(options), tuple((c, t) for c, t in moves), dict(undo_used))
+        if not (isinstance(players, dict) and all(self._is_player(k, v) for k, v in players.items())):
+            raise bad("对弈双方的格式不对")
+        return SavedGame(key, size, dict(options), tuple((c, t) for c, t in moves), dict(undo_used), dict(players))
+
+    @staticmethod
+    def _is_player(code, info):
+        if code not in (BLACK.code, WHITE.code) or not isinstance(info, dict):
+            return False
+        required = PLAYER_TYPES.get(info.get("type"))
+        return required is not None and all(type(info.get(name)) is kind for name, kind in required)
 
     @staticmethod
     def _move_text(move, size):
