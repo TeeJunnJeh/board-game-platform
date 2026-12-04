@@ -1,6 +1,7 @@
 """图形界面客户端，运行 python main.py --gui 打开。"""
 
 import sys
+import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -16,9 +17,10 @@ from .session import Session
 
 RULES = {"数子法": "area", "数目法": "territory"}
 SAVE_TYPES = [("棋局存档", "*.sav"), ("所有文件", "*.*")]
-SEAT_CHOICES = {"游客": None, "AI 一级": 1, "AI 二级": 2}
+SEAT_CHOICES = {"游客": None, "AI 一级": 1, "AI 二级": 2, "AI 三级": 3}
 AI_DELAY = 500      # AI 落子前停顿的毫秒数，让人先看清上一手
 REPLAY_DELAY = 800  # 自动播放时每一步之间的毫秒数
+POLL_DELAY = 50     # AI 在后台想的时候，隔这么久看一次想好了没有
 
 
 class ControlBar:
@@ -268,7 +270,9 @@ class GuiClient(Session):
         self._builder = GuiScreenBuilder(master, self, StoneImages(master), self.click, self.missed, board,
                                          round(290 * scale))
         self.ai_delay = AI_DELAY
+        self.background_ai = True       # 测试里可以关掉，AI 就在当前线程里直接算
         self._ai_job = None
+        self._thinking = None           # AI 在后台想的时候，记着开始想时的局面
         self.auto_replay = False
         self._replay_job = None
         self.controls = ControlBar(master, self)
@@ -323,14 +327,41 @@ class GuiClient(Session):
         return self._tell("已暂停，点“继续”让 AI 接着下，也可以保存、认输或者重新开始")
 
     def ai_step(self):
-        """轮到 AI 时由定时器调用，走一步以后刷新，刷新时如果还轮到 AI 就再约下一步"""
+        """轮到 AI 时由定时器调用。三级 AI 要想一两秒，放在后台线程里算，窗口照样能拖动、能点；
+        算完回到界面线程落子，刷新时如果还轮到 AI 就再约下一步"""
         self._ai_job = None
-        if self.platform.view.ai_to_move and not (self.both_ai and self.paused):
-            self.send(Command("ai_move"))
+        if not self._ai_may_move():
+            return
+        plan = self.platform.ai_plan()
+        if not self.background_ai:
+            self.send(Command("ai_move", (plan(),)))
+            return
+        result = []
+        worker = threading.Thread(target=lambda: result.append(plan()), daemon=True)
+        self._thinking = self.platform.view.position_key
+        worker.start()
+        player = self.platform.view.seat(self.platform.view.current)
+        self._tell("{} {}正在想…".format(self.platform.view.current.name, player.name))
+        self._ai_job = self.master.after(POLL_DELAY, self._collect, worker, result)
+
+    def _collect(self, worker, result):
+        if worker.is_alive():
+            self._ai_job = self.master.after(POLL_DELAY, self._collect, worker, result)
+            return
+        self._ai_job = None
+        key, self._thinking = self._thinking, None
+        # 想的时候用户可能悔棋、重新开始或者暂停了，局面变了就不用这次的结果，按新局面重新约
+        if result and key == self.platform.view.position_key and self._ai_may_move():
+            self.send(Command("ai_move", (result[0],)))
+        else:
+            self.refresh()
+
+    def _ai_may_move(self):
+        return self.platform.view.ai_to_move and not (self.both_ai and self.paused)
 
     def _schedule_ai(self):
         # 不在点击的处理过程中直接让 AI 走，先让窗口画出真人这一手，停一下再走
-        if self._ai_job is None and self.platform.view.ai_to_move and not (self.both_ai and self.paused):
+        if self._ai_job is None and self._thinking is None and self._ai_may_move():
             self._ai_job = self.master.after(self.ai_delay, self.ai_step)
 
     def click(self, row, col):
@@ -373,6 +404,7 @@ class GuiClient(Session):
             "虚着只有围棋可以用，双方连续虚着就终局计分。",
             "每方每局可以悔棋 {} 次，棋局结束后不能悔棋。".format(self.platform.view.undo_limit),
             "开局前在“黑方”“白方”下拉框里选游客或 AI，点“登录…”可以登录或注册账号。",
+            "AI 三级只有黑白棋，用蒙特卡洛树搜索，每步要想一两秒，想的时候窗口照样能用。",
             "登录的玩家显示用户名和战绩，一局结束后更新战绩；下拉框里选“游客”就退出登录。",
             "和 AI 下时悔棋会把 AI 跟着下的那一手一起撤回；双方都是 AI 时会自己下完，可以点“暂停”。",
             "“保存”和“读取”会打开文件对话框，存档和控制台版通用。存档里记下了每一步和双方是谁。",

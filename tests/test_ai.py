@@ -2,7 +2,7 @@ import random
 import unittest
 
 from gameplatform import coords
-from gameplatform.ai import levels, make_strategy
+from gameplatform.ai import bitboard, levels, make_strategy
 from gameplatform.ai.go_ai import is_own_eye
 from gameplatform.errors import CommandNotAllowedError, SettingError, UndoError
 from gameplatform.games.factory import GameFactory
@@ -44,18 +44,20 @@ def match(key, size, strong, seed):
 
 
 class StrategyTest(unittest.TestCase):
-    def test_every_game_has_two_levels(self):
-        for key in ("gomoku", "go", "othello"):
-            self.assertEqual(levels(key), (1, 2))
+    def test_levels(self):
+        self.assertEqual(levels("gomoku"), (1, 2))
+        self.assertEqual(levels("go"), (1, 2))
+        self.assertEqual(levels("othello"), (1, 2, 3))         # 三级只有黑白棋
         with self.assertRaises(SettingError):
             make_strategy("go", 5, random.Random())
 
     def test_choices_are_legal_and_leave_the_game_alone(self):
         rng = random.Random(7)
         for game in (GomokuGame(9), GoGame(9), OthelloGame(8)):
-            for level in (1, 2):
+            for level in levels(game.key):
                 with self.subTest(game=game.title, level=level):
                     strategy = make_strategy(game.key, level, rng)
+                    strategy.iterations = 300               # 三级在测试里少想一点，只看下得合不合法
                     for _ in range(6):
                         before = snapshot(game)
                         choice = strategy.choose(game)
@@ -106,6 +108,62 @@ class StrategyTest(unittest.TestCase):
                 strong = BLACK if seed % 2 == 0 else WHITE
                 with self.subTest(game=key, seed=seed):
                     self.assertIs(match(key, size, strong, seed), strong)
+
+
+class OthelloLevelThreeTest(unittest.TestCase):
+    def test_bitboard_follows_the_rules(self):
+        # 三级 AI 推演用的快速棋盘，每一步能下的位置和下完的棋盘都要和 OthelloGame 一样
+        for size, seed in ((8, 1), (8, 2), (10, 3), (12, 4)):
+            rng = random.Random(seed)
+            game = OthelloGame(size)
+            while not game.over:
+                me, opp = bitboard.from_game(game)
+                fast = {bitboard.to_point(game, m) for m in bitboard.bits_of(bitboard.legal_moves(me, opp, size))}
+                self.assertEqual(fast, set(game.legal_moves()))
+                point = rng.choice(sorted(fast, key=lambda p: (p.row, p.col)))
+                mine, theirs = bitboard.play(me, opp, 1 << (point.row * size + point.col), size)
+                mover = game.current
+                game.play(point)
+                self.assertEqual((mine, theirs), bitboard.from_game(game, mover))
+
+    def test_endgame_move_is_the_best(self):
+        # 快下完时三级直接算到终局，选的那一步要和逐个穷举得到的最好结果一样
+        def final_diff(game, stone):
+            if game.over:
+                return game.board.count(stone) - game.board.count(stone.opponent)
+            results = []
+            for p in game.legal_moves():
+                memento = game.play(p)
+                results.append(final_diff(game, stone))
+                game.restore(memento)
+            return max(results) if game.current is stone else min(results)
+
+        strategy = make_strategy("othello", 3, random.Random(1))
+        for seed in range(3):
+            rng = random.Random(seed)
+            game = OthelloGame(8)
+            while game.board.count(BLACK) + game.board.count(WHITE) < 58 and not game.over:
+                game.play(rng.choice(game.legal_moves()))
+            if game.over:
+                continue
+            me = game.current
+            best = max(self._after(game, p, final_diff, me) for p in game.legal_moves())
+            self.assertEqual(self._after(game, strategy.choose(game), final_diff, me), best)
+
+    @staticmethod
+    def _after(game, point, final_diff, me):
+        memento = game.play(point)
+        value = final_diff(game, me)
+        game.restore(memento)
+        return value
+
+    def test_level_three_only_for_othello(self):
+        p = GamePlatform()
+        p.set_ai(WHITE, 3)
+        with self.assertRaises(SettingError):
+            p.start("gomoku", 9)
+        p.start("othello", 8)
+        self.assertEqual(p.view.player(WHITE).name, "AI（三级）")
 
 
 class PlatformWithAiTest(unittest.TestCase):

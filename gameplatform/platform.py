@@ -61,9 +61,18 @@ class GamePlatform:
     def load(self, path):
         return self._state.load(self, path)
 
-    def ai_move(self):
-        """让轮到的一方自己走一步，只有轮到 AI 时才有用"""
-        return self._state.ai_move(self)
+    def ai_move(self, choice=None):
+        """让轮到的 AI 走一步。choice 是事先用 ai_plan() 算好的位置，不给就现算"""
+        return self._state.ai_move(self, choice)
+
+    def ai_plan(self):
+        """把轮到的 AI 要做的计算包成一个函数返回，函数在复制出来的棋局上算，不碰正在下的这一局，
+        可以放到后台线程里跑，界面不会卡住。算出来的位置交给 ai_move()"""
+        if not self.view.ai_to_move:
+            raise CommandNotAllowedError("现在不是轮到 AI 走")
+        game = self.game.clone()
+        player = self.seats[game.current]
+        return lambda: player.decide(game)
 
     def set_ai(self, stone, level):
         return self._state.change_seat(self, stone, lambda: self._new_ai(level))
@@ -208,11 +217,13 @@ class GamePlatform:
         notice = self.game.notice()
         return "{}。{}".format(text, notice) if notice else text
 
-    def _ai_move(self):
+    def _ai_move(self, choice):
         game = self.game
-        choice = self.seats[game.current].decide(game)
+        player = self.seats[game.current]
+        if not player.is_ai:
+            raise CommandNotAllowedError("现在轮到{}，要等{}自己下".format(game.current.name, player.name))
         if choice is None:
-            raise CommandNotAllowedError("现在轮到{}，要等{}自己下".format(game.current.name, self.seats[game.current].name))
+            choice = player.decide(game)
         if choice == PASS:
             return self._pass()
         return self._place(choice.row, choice.col)
@@ -411,6 +422,12 @@ class GameView:
         """回放时返回 (已经走到第几步, 一共几步)，不在回放时返回 None"""
         replay = self._platform._replay
         return None if replay is None else (replay.position, replay.total)
+
+    @property
+    def position_key(self):
+        """能区分不同局面的一个值。AI 在后台算完时拿它对一下，局面在这期间变了（比如悔棋了）就不用算出来的结果"""
+        p = self._platform
+        return id(p.game), len(p.history), p.game.move_count if p.game else 0
 
     @property
     def ai_to_move(self):

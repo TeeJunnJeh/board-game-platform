@@ -2,6 +2,7 @@ import os
 import shutil
 import struct
 import tempfile
+import time
 import tkinter as tk
 import unittest
 import zlib
@@ -62,6 +63,7 @@ class GuiTest(unittest.TestCase):
             self.skipTest("没有图形环境：{}".format(e))
         self.root.withdraw()
         self.client = gui.GuiClient(self.root)
+        self.client.background_ai = False          # 测试里让 AI 直接在当前线程算完，后台线程另有一项测试
         self.controls = self.client.controls
 
     def tearDown(self):
@@ -295,6 +297,57 @@ class GuiTest(unittest.TestCase):
         self.assertIn("白方 AI（二级）", find(self.client.screen, StatusPanel)._body.cget("text"))
         self.controls.buttons["undo"].invoke()
         self.assertEqual(self.client.platform.view.move_count, 0)
+
+    def wait_for_ai(self, seconds=60):
+        """后台线程想好以后，要靠界面的事件循环把结果取回来"""
+        deadline = time.monotonic() + seconds
+        while self.client._thinking is not None and time.monotonic() < deadline:
+            self.root.update()
+            time.sleep(0.02)
+
+    def test_ai_thinks_in_the_background(self):
+        self.client.background_ai = True
+        self.choose_seat(WHITE, "AI 三级")
+        self.start("黑白棋", 8)
+        self.click("E3")
+        self.client.ai_step()
+        self.assertIn("白方 AI（三级）正在想", self.client.message)
+        self.assertIsNotNone(self.client._thinking)
+        self.wait_for_ai()
+        self.assertEqual(self.client.platform.view.move_count, 2)
+        self.assertTrue(self.client.message.startswith("白方落子 "))
+
+    def test_result_is_dropped_when_the_position_changed(self):
+        self.client.background_ai = True
+        self.choose_seat(WHITE, "AI 二级")
+        self.start("黑白棋", 8)
+        self.click("E3")
+        self.client.ai_step()
+        self.controls.buttons["undo"].invoke()          # AI 还在想，真人先把自己那一手悔了
+        self.wait_for_ai()
+        self.assertEqual(self.client.platform.view.move_count, 0)
+        self.assertIs(self.client.platform.view.current, BLACK)
+
+    def test_result_is_dropped_when_another_game_is_loaded(self):
+        # 想的时候读了另一个存档，还是轮到 AI，旧局面算出来的位置不能用在新局面上
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        other = os.path.join(folder, "other.sav")
+        self.client.background_ai = True
+        self.choose_seat(WHITE, "AI 二级")
+        self.start("黑白棋", 8)
+        self.click("F4")
+        self.client.send(Command("save", (other,)))
+        self.controls.buttons["restart"].invoke()
+        if self.client._ai_job is not None:
+            self.root.after_cancel(self.client._ai_job)
+            self.client._ai_job = None
+        self.click("E3")
+        self.client.ai_step()
+        self.client.send(Command("load", (other,)))
+        self.wait_for_ai()
+        self.assertEqual(self.client.platform.view.move_count, 1)          # 旧的结果扔掉了
+        self.assertIsNotNone(self.client._ai_job)                          # 按新局面重新约了一次
 
     def test_two_ais_can_be_paused(self):
         self.choose_seat(BLACK, "AI 一级")

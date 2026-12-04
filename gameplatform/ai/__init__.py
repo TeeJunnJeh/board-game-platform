@@ -12,11 +12,12 @@ from .base import RandomStrategy
 from .go_ai import GoRandom, GoRules
 from .gomoku_ai import GomokuScorer
 from .othello_ai import OthelloScorer
+from .othello_mcts import OthelloMCTS
 
 STRATEGIES = {
     GomokuGame.key: {1: RandomStrategy, 2: GomokuScorer},
     GoGame.key: {1: GoRandom, 2: GoRules},
-    OthelloGame.key: {1: RandomStrategy, 2: OthelloScorer},
+    OthelloGame.key: {1: RandomStrategy, 2: OthelloScorer, 3: OthelloMCTS},
 }
 LEVEL_NAMES = {1: "一级", 2: "二级", 3: "三级"}
 

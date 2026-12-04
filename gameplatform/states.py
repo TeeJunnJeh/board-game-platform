@@ -36,7 +36,7 @@ class PlatformState(ABC):
     def load(self, platform, path):
         return platform._load(path)         # 任何阶段都可以读档
 
-    def ai_move(self, platform):
+    def ai_move(self, platform, choice):
         self._deny("让 AI 落子")
 
     def change_seat(self, platform, stone, make_player):
@@ -106,8 +106,8 @@ class PlayingState(PlatformState):
     def save(self, platform, path):
         return platform._save(path)
 
-    def ai_move(self, platform):
-        return platform._ai_move()
+    def ai_move(self, platform, choice):
+        return platform._ai_move(choice)
 
     def _reason(self, action):
         if action in ("换人", "注册"):

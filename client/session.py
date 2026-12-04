@@ -118,8 +118,8 @@ class Session:
     def _do_stop(self):
         return self.platform.stop_replay()
 
-    def _do_ai_move(self):
-        return self.platform.ai_move()
+    def _do_ai_move(self, choice=None):
+        return self.platform.ai_move(choice)
 
     def _do_continue(self):
         if not (self.paused and self.platform.view.ai_to_move):
