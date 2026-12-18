@@ -1,5 +1,6 @@
 import json
 import os
+import random
 import shutil
 import socket
 import tempfile
@@ -34,10 +35,60 @@ def free_port():
     return port
 
 
-def connect(host_platform, guest_platform, host_stone=BLACK):
-    """在本机随便一个空闲端口上把两个平台连起来，返回 (建房一方的联机, 加入一方的联机)"""
+class SlowRelay:
+    """夹在两边中间转发，模拟真实的网络。本机连本机时一条消息总是一次就到齐，
+    隔着路由器就不一定了，可能拆成几段陆续到，也可能几条挤在一起到。这里把数据切成一到三个字节，每段之间停一下"""
+
+    def __init__(self):
+        self._server = socket.socket()
+        self._server.bind(("127.0.0.1", 0))
+        self._server.listen(1)
+        self._sockets = [self._server]
+
+    def start(self, target_port):
+        """开始等加入的一方连进来，转发给 target_port。返回加入的一方该连的端口"""
+        threading.Thread(target=self._run, args=(target_port,), daemon=True).start()
+        return self._server.getsockname()[1]
+
+    def close(self):
+        for s in self._sockets:
+            s.close()
+
+    def _run(self, target_port):
+        try:
+            near, _ = self._server.accept()
+            far = socket.create_connection(("127.0.0.1", target_port))
+        except OSError:
+            return
+        self._sockets += [near, far]
+        for s in (near, far):
+            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)    # 不然系统会把小段又攒到一起再发
+        threading.Thread(target=self._pump, args=(far, near, random.Random(2)), daemon=True).start()
+        self._pump(near, far, random.Random(1))
+
+    @staticmethod
+    def _pump(source, target, rng):
+        try:
+            while True:
+                data = source.recv(4096)
+                if not data:
+                    break
+                while data:
+                    size = rng.randint(1, 3)
+                    target.sendall(data[:size])
+                    data = data[size:]
+                    time.sleep(rng.random() * 0.001)
+            target.shutdown(socket.SHUT_WR)         # 一边断开了，也让另一边知道
+        except OSError:
+            pass
+
+
+def connect(host_platform, guest_platform, host_stone=BLACK, relay=None):
+    """在本机随便一个空闲端口上把两个平台连起来，返回 (建房一方的联机, 加入一方的联机)。
+    给了 relay 时加入的一方先连到它，由它转给建房的一方"""
     host = Host(0)
-    guest_connection = Connection.join("127.0.0.1", host.port)
+    port = relay.start(host.port) if relay else host.port
+    guest_connection = Connection.join("127.0.0.1", port)
     host_connection = host.accept(2)
     result = {}
     worker = threading.Thread(target=lambda: result.update(match=OnlineMatch.as_host(host_platform, host_connection,
@@ -161,6 +212,49 @@ class ConsoleOnlineTest(unittest.TestCase):
         self.assertEqual(guest.handle("disconnect"), "已经断开联机")
         self.assertTrue(wait_for(lambda: host.check_network()))
         self.assertIsNone(host.online)
+
+
+class SlowNetworkTest(unittest.TestCase):
+    def test_pieces_and_messages_stuck_together(self):
+        host = Host(0)
+        sender = socket.create_connection(("127.0.0.1", host.port))
+        sender.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        connection = host.accept(2)
+        self.addCleanup(lambda: (connection.close(), sender.close()))
+        first = '{"type": "hello", "name": "小明"}\n'.encode("utf-8")
+        for i in range(len(first) - 1):         # 一个字节一个字节地发，汉字的三个字节也被拆开
+            sender.sendall(first[i:i + 1])
+            time.sleep(0.002)
+        self.assertIsNone(connection.receive(0.2))          # 换行还没到，半条消息不能当成一条
+        sender.sendall(first[-1:] + b'{"type": "move", "move": "E5"}\n{"type": "bye"}\n')    # 最后一个字节和后面两条一起到
+        self.assertEqual(connection.receive(2), {"type": "hello", "name": "小明"})
+        self.assertEqual(connection.receive(2), {"type": "move", "move": "E5"})
+        self.assertEqual(connection.receive(2), {"type": "bye"})
+
+    def test_whole_game_through_a_slow_network(self):
+        # 两边各让一个一级 AI 替自己下，隔着慢网络下完一整盘黑白棋，最后两边的棋盘和结果要一样
+        a, b = GamePlatform(rng=random.Random(1)), GamePlatform(rng=random.Random(2))
+        a.set_ai(BLACK, 1)
+        b.set_ai(WHITE, 1)
+        relay = SlowRelay()
+        self.addCleanup(relay.close)
+        ma, mb = connect(a, b, BLACK, relay)
+        self.addCleanup(lambda: (ma.end(), mb.end()))
+        a.start("othello", 8)
+
+        def play():
+            for platform, match in ((a, ma), (b, mb)):
+                match.poll()
+                if platform.view.ai_to_move:
+                    platform.ai_move()
+            return all(p.view.started and p.view.over for p in (a, b))
+
+        self.assertTrue(wait_for(play, 30))
+        self.assertGreater(a.view.move_count, 40)
+        self.assertEqual(a.view.move_count, b.view.move_count)
+        self.assertEqual(a.view.result, b.view.result)
+        for p in a.game.board.points():
+            self.assertIs(a.game.board.get(p), b.game.board.get(p))
 
 
 class FailureTest(unittest.TestCase):
