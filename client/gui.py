@@ -118,7 +118,7 @@ class ControlBar:
     def refresh(self):
         client = self._client
         view = client.platform.view
-        commands = view.commands
+        commands = client.available_commands()
         for name, button in self.buttons.items():
             _enable(button, name in commands)
         can_start = "start" in commands

@@ -56,6 +56,16 @@ class Session:
         view = self.platform.view
         return all(view.seat(stone).is_ai for stone in (BLACK, WHITE))
 
+    def available_commands(self):
+        """现在真正能用的平台指令：平台按阶段给出，联机时再去掉做了会让两边对不上的。提示和按钮都按这个显示"""
+        names = self.platform.view.commands
+        if self.hosting:
+            return tuple(n for n in names if n in HOSTING_ALLOWED)
+        if self.online:
+            blocked = ONLINE_BLOCKED if self.online.is_host else ONLINE_BLOCKED + ("start", "restart")
+            return tuple(n for n in names if n not in blocked)
+        return names
+
     def extra_commands(self):
         """不归平台管、由会话自己处理的指令，提示里和平台的指令一起列出来"""
         if self.online or self.hosting:

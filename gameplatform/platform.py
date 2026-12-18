@@ -168,6 +168,8 @@ class GamePlatform:
         names = self._state.commands
         if self.game is not None and not self.game.can_pass:
             names = tuple(n for n in names if n != "pass")
+        if self._undo_refusal() is not None:
+            names = tuple(n for n in names if n != "undo")
         return names
 
     # 以下由状态对象调用，调用时已经确认当前阶段允许这样做
@@ -303,12 +305,19 @@ class GamePlatform:
         record = player.record_text()
         return "{}现在是{}{}{}".format(stone.name, gap, player.name, "，" + record if record else "")
 
-    def _undo(self):
+    def _undo_refusal(self):
+        """由谁坐在两边决定的不能悔棋的原因，能悔时返回 None。可用指令里去不去掉悔棋也看这个"""
         if any(self.seats[s].is_remote for s in (BLACK, WHITE)):
-            raise UndoError("联机对局不能悔棋，悔棋要两边都同意")
+            return "联机对局不能悔棋，悔棋要两边都同意"
+        if all(self.seats[s].is_ai for s in (BLACK, WHITE)):
+            return "双方都是 AI，不能悔棋"
+        return None
+
+    def _undo(self):
+        refusal = self._undo_refusal()
+        if refusal is not None:
+            raise UndoError(refusal)
         robots = [s for s in (BLACK, WHITE) if self.seats[s].is_ai]
-        if len(robots) == 2:
-            raise UndoError("双方都是 AI，不能悔棋")
         moves = self.history.moves()
         if not robots:
             if not moves:

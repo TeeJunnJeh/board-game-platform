@@ -400,6 +400,13 @@ class GuiTest(unittest.TestCase):
             self.root.update()
             time.sleep(0.02)
         self.assertEqual(self.client.message, "黑方落子 E5，轮到白方")
+        # 联机时悔棋、读取、回放的按钮变灰，建房的一方还能重新开始
+        for name, on in (("undo", False), ("load", False), ("replay", False), ("restart", True)):
+            self.assertEqual(self.enabled(self.controls.buttons[name]), on, name)
+        self.assertNotIn("可悔棋", find(self.client.screen, StatusPanel)._body.cget("text"))
+        hints = find(self.client.screen, HintPanel).widget.cget("text")
+        self.assertNotIn("读取", hints)
+        self.assertIn("重新开始", hints)
         self.assertEqual(self.click("D4"), "白方落子 D4，轮到黑方")
         dialog.leave()
         self.assertEqual(self.client.message, "已经断开联机")
@@ -411,6 +418,7 @@ class GuiTest(unittest.TestCase):
         self.choose_seat(WHITE, "AI 一级")
         self.start("黑白棋", 8)
         self.assertTrue(self.enabled(self.controls.pause_button))
+        self.assertFalse(self.enabled(self.controls.buttons["undo"]))     # 双方都是 AI 不能悔棋
         self.ai_step_now()
         self.controls.pause_button.invoke()
         self.assertEqual(self.controls.pause_button.cget("text"), "继续")

@@ -298,7 +298,7 @@ class StatusPanel(GuiComponent):
             lines.append("连续虚着 {}".format(v.passes))
         if v.replay_progress is not None:
             lines.append("回放 {} / {} 步".format(*v.replay_progress))
-        elif not v.over:
+        elif "undo" in v.commands:          # 结束以后、联机时、双方都是 AI 时不能悔棋，也就不显示次数
             lines.append("可悔棋 {} {} 次  {} {} 次".format(
                 BLACK.name, v.undo_left(BLACK), WHITE.name, v.undo_left(WHITE)))
         self._body.configure(text="\n".join(lines))
@@ -312,7 +312,7 @@ class HintPanel(GuiComponent):
 
     def refresh(self):
         lines = ["现在可以做的操作（{}）".format(self._view.state_name)]
-        for name in self._view.commands + self._session.extra_commands() + ALWAYS:
+        for name in self._session.available_commands() + self._session.extra_commands() + ALWAYS:
             text = USAGE[name]
             if name == "move" and self._view.on_cells:
                 text = "点棋盘上的格子落子"

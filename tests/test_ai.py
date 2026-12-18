@@ -223,10 +223,14 @@ class PlatformWithAiTest(unittest.TestCase):
         self.assertEqual(self.p.view.move_count, 1)
 
     def test_no_undo_between_two_ais(self):
-        self.p.set_ai(BLACK, 1)
         self.p.set_ai(WHITE, 1)
         self.p.start("gomoku", 9)
+        self.assertIn("undo", self.p.commands())                 # 和 AI 下可以悔棋
+        self.p.resign()
+        self.p.set_ai(BLACK, 1)
+        self.p.start("gomoku", 9)
         self.p.ai_move()
+        self.assertNotIn("undo", self.p.commands())              # 提示和按钮里也就不列出悔棋
         with self.assertRaises(UndoError):
             self.p.undo()
 

@@ -213,7 +213,7 @@ class StatusPanel(Component):
             lines += ["     " + text for text in rest]
         if v.replay_progress is not None:
             lines.append("回放 {} / {} 步".format(*v.replay_progress))
-        elif not v.over:
+        elif "undo" in v.commands:          # 结束以后、联机时、双方都是 AI 时不能悔棋，也就不显示次数
             lines.append("可悔棋 {} {} 次  {} {} 次".format(BLACK.name, v.undo_left(BLACK), WHITE.name, v.undo_left(WHITE)))
         return lines
 
@@ -240,7 +240,7 @@ class HintPanel(Component):
     def render(self):
         lines = ["", "现在可以用的指令（{}）".format(self._view.state_name)]
         shown = []
-        for name in self._view.commands + self._client.extra_commands() + ALWAYS:
+        for name in self._client.available_commands() + self._client.extra_commands() + ALWAYS:
             name = GROUPS.get(name, name)
             if name not in shown:
                 shown.append(name)
