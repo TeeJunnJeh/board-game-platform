@@ -70,7 +70,11 @@ class GuiTest(unittest.TestCase):
         self.controls = self.client.controls
 
     def tearDown(self):
+        # 和 quit() 一样先取消还约着的定时器，不然窗口销毁以后，后面的测试处理事件时会去调用已经不在的 ai_step
         try:
+            for job in (self.client._ai_job, self.client._replay_job, self.client._network_job):
+                if job is not None:
+                    self.root.after_cancel(job)
             self.root.destroy()
         except tk.TclError:
             pass            # 测试里已经关掉了
@@ -294,12 +298,23 @@ class GuiTest(unittest.TestCase):
         self.assertIsNotNone(self.client._ai_job)                            # AI 等一下再走
         self.click("D4")
         self.assertIn("请稍等", self.client.message)
-        self.client.ai_step()
+        self.ai_step_now()
         self.assertEqual(self.client.platform.view.move_count, 2)
         self.assertIsNone(self.client._ai_job)
         self.assertIn("白方 AI（二级）", find(self.client.screen, StatusPanel)._body.cget("text"))
         self.controls.buttons["undo"].invoke()
         self.assertEqual(self.client.platform.view.move_count, 0)
+
+    def ai_step_now(self):
+        """不等定时器到点，马上让 AI 走。约好的那次先取消，不然它过后还会触发一次"""
+        if self.client._ai_job is not None:
+            self.root.after_cancel(self.client._ai_job)
+        self.client.ai_step()
+
+    def replay_tick_now(self):
+        if self.client._replay_job is not None:
+            self.root.after_cancel(self.client._replay_job)
+        self.client.replay_tick()
 
     def wait_for_ai(self, seconds=60):
         """后台线程想好以后，要靠界面的事件循环把结果取回来"""
@@ -313,7 +328,7 @@ class GuiTest(unittest.TestCase):
         self.choose_seat(WHITE, "AI 三级")
         self.start("黑白棋", 8)
         self.click("E3")
-        self.client.ai_step()
+        self.ai_step_now()
         self.assertIn("白方 AI（三级）正在想", self.client.message)
         self.assertIsNotNone(self.client._thinking)
         self.wait_for_ai()
@@ -325,7 +340,7 @@ class GuiTest(unittest.TestCase):
         self.choose_seat(WHITE, "AI 二级")
         self.start("黑白棋", 8)
         self.click("E3")
-        self.client.ai_step()
+        self.ai_step_now()
         self.controls.buttons["undo"].invoke()          # AI 还在想，真人先把自己那一手悔了
         self.wait_for_ai()
         self.assertEqual(self.client.platform.view.move_count, 0)
@@ -346,7 +361,7 @@ class GuiTest(unittest.TestCase):
             self.root.after_cancel(self.client._ai_job)
             self.client._ai_job = None
         self.click("E3")
-        self.client.ai_step()
+        self.ai_step_now()
         self.client.send(Command("load", (other,)))
         self.wait_for_ai()
         self.assertEqual(self.client.platform.view.move_count, 1)          # 旧的结果扔掉了
@@ -396,16 +411,16 @@ class GuiTest(unittest.TestCase):
         self.choose_seat(WHITE, "AI 一级")
         self.start("黑白棋", 8)
         self.assertTrue(self.enabled(self.controls.pause_button))
-        self.client.ai_step()
+        self.ai_step_now()
         self.controls.pause_button.invoke()
         self.assertEqual(self.controls.pause_button.cget("text"), "继续")
         if self.client._ai_job is not None:
-            self.client.ai_step()                       # 暂停前约好的那一步不会再走
+            self.ai_step_now()                          # 暂停前约好的那一步不会再走
         self.assertEqual(self.client.platform.view.move_count, 1)
         self.controls.pause_button.invoke()
         self.assertEqual(self.client.message, "AI 接着往下走")
         while self.client._ai_job is not None:
-            self.client.ai_step()
+            self.ai_step_now()
         self.assertTrue(self.client.platform.view.over)
         self.assertFalse(self.enabled(self.controls.pause_button))
         self.choose_seat(BLACK, "游客")
@@ -470,7 +485,7 @@ class GuiTest(unittest.TestCase):
         buttons["auto"].invoke()
         self.assertEqual(buttons["auto"].cget("text"), "停止播放")
         for _ in range(4):
-            self.client.replay_tick()                   # 定时器每次走一步，走到最后自己停
+            self.replay_tick_now()                      # 定时器每次走一步，走到最后自己停
         self.assertEqual(self.client.platform.view.replay_progress, (3, 3))
         self.assertFalse(self.client.auto_replay)
         buttons["stop"].invoke()
